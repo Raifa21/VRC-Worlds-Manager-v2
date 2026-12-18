@@ -159,6 +159,10 @@ impl FolderManager {
         folders: &RwLock<Vec<FolderModel>>,
         worlds: &RwLock<Vec<WorldModel>>,
     ) -> Result<(), AppError> {
+        // Acquire folders before worlds to match global lock ordering and avoid AB-BA deadlock
+        let folders_lock = folders
+            .write()
+            .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
         let world = worlds_lock
             .iter_mut()
@@ -169,9 +173,6 @@ impl FolderManager {
         let world = world.unwrap();
         world.user_data.hidden = true;
 
-        let folders_lock = folders
-            .write()
-            .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let folders_to_remove: Vec<String> = folders_lock
             .iter()
             .filter(|folder| folder.world_ids.contains(&world_id))
@@ -214,6 +215,10 @@ impl FolderManager {
         folders: &RwLock<Vec<FolderModel>>,
         worlds: &RwLock<Vec<WorldModel>>,
     ) -> Result<(), AppError> {
+        // Acquire folders before worlds to match global lock ordering and avoid AB-BA deadlock
+        let folders_lock = folders
+            .write()
+            .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
         let world = worlds_lock
             .iter_mut()
@@ -224,9 +229,6 @@ impl FolderManager {
         let world = world.unwrap();
         world.user_data.hidden = false;
 
-        let folders_lock = folders
-            .write()
-            .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let folders_to_add: Vec<String> = folders_lock
             .iter()
             .filter(|folder| world.user_data.folders.contains(&folder.folder_name))
