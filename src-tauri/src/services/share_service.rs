@@ -55,6 +55,19 @@ fn compute_hmac(data: &str) -> Result<String, String> {
     Ok(sig)
 }
 
+/// Verify a hex-encoded HMAC SHA-256 in constant time
+fn verify_hmac(data: &str, provided_hex: &str) -> Result<(), String> {
+    let key = HMAC_KEY
+        .ok_or_else(|| "HMAC_KEY environment variable not set at compile time".to_string())?;
+    let provided_bytes = hex::decode(provided_hex).map_err(|_| "HMAC mismatch".to_string())?;
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes())
+        .map_err(|e| format!("Failed to create HMAC: {}", e))?;
+    mac.update(data.as_bytes());
+    mac.verify_slice(&provided_bytes)
+        .map_err(|_| "HMAC mismatch".to_string())
+}
+
 fn get_worlds(
     name: &str,
     folders_lock: &RwLock<Vec<FolderModel>>,
@@ -172,20 +185,13 @@ pub async fn download_folder(share_id: &str) -> Result<(String, Vec<WorldApiData
     }
 
     let folder: ShareRequest = res.json().await.map_err(|e| e.to_string())?;
-    // Validate the HMAC
+    // Validate the HMAC in constant time without leaking the expected digest
     let signing = SigningPayload {
         name: &folder.name,
         worlds: &folder.worlds,
     };
     let data_str = serde_json::to_string(&signing).map_err(|e| e.to_string())?;
-    let expected_hmac =
-        compute_hmac(&data_str).map_err(|e| format!("Failed to compute HMAC: {}", e))?;
-    if expected_hmac != folder.hmac {
-        return Err(format!(
-            "HMAC mismatch: expected {}, got {}",
-            expected_hmac, folder.hmac
-        ));
-    }
+    verify_hmac(&data_str, &folder.hmac)?;
 
     // Return the folder name and worlds
     Ok((folder.name, folder.worlds))
