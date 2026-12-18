@@ -122,6 +122,23 @@ export const commands = {
       else return { status: 'error', error: e as any };
     }
   },
+  async addWorldsToFolder(
+    folderName: string,
+    worldIds: string[],
+  ): Promise<Result<null, string>> {
+    try {
+      return {
+        status: 'ok',
+        data: await TAURI_INVOKE('add_worlds_to_folder', {
+          folderName,
+          worldIds,
+        }),
+      };
+    } catch (e) {
+      if (e instanceof Error) throw e;
+      else return { status: 'error', error: e as any };
+    }
+  },
   async removeWorldFromFolder(
     folderName: string,
     worldId: string,

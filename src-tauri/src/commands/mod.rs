@@ -27,6 +27,7 @@ pub fn generate_tauri_specta_builder() -> Builder<tauri::Wry> {
         update::install_update,
         update::do_not_notify_update,
         folder_commands::add_world_to_folder,
+        folder_commands::add_worlds_to_folder,
         folder_commands::remove_world_from_folder,
         folder_commands::hide_world,
         folder_commands::unhide_world,
