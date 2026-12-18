@@ -1,6 +1,6 @@
 import { commands, WorldDisplayData } from '@/lib/bindings';
 import { create } from 'zustand';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toRomaji } from 'wanakana';
 import { error, info } from '@tauri-apps/plugin-log';
 import { toast } from 'sonner';
@@ -129,6 +129,8 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
   } = useWorldFiltersStore();
 
   const { t } = useLocalization();
+  const [isFiltering, setIsFiltering] = useState(false);
+  const lastProcessedWorldsRef = useRef<WorldDisplayData[] | null>(null);
   const requestSeq = useRef(0);
   // Ensure we only attempt the backend tag fallback once per hook lifetime
   const tagsFallbackTriedRef = useRef(false);
@@ -225,6 +227,19 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     }
 
     async function run() {
+      // Short-circuit empty input synchronously to avoid stale filteredWorlds and pointless IPC sorting
+      if (worlds.length === 0) {
+        const state = useWorldFiltersStore.getState();
+        if (state.filteredWorlds.length > 0) setFilteredWorlds([]);
+        if (state.availableAuthors.length > 0) setAvailableAuthors([]);
+        if (state.availableTags.length > 0) setAvailableTags([]);
+        lastProcessedWorldsRef.current = worlds;
+        setIsFiltering(false);
+        return;
+      }
+
+      setIsFiltering(true);
+
       // 1. Apply synchronous filters
       const intermediate = worlds.filter(passesSyncFilters);
       if (
@@ -381,6 +396,8 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
         if (!arraysEqual(tagsArr, state.availableTags)) {
           setAvailableTags(tagsArr);
         }
+        lastProcessedWorldsRef.current = worlds;
+        setIsFiltering(false);
       }
     }
 
@@ -418,6 +435,9 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     setMemoTextFilter,
     clearFilters,
     filteredWorlds,
+    isFiltering:
+      isFiltering ||
+      (worlds.length > 0 && lastProcessedWorldsRef.current !== worlds),
     searchQuery,
     setSearchQuery,
     availableAuthors,
