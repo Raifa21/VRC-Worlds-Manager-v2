@@ -56,16 +56,12 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
-        tauri_builder = tauri_builder.plugin(tauri_plugin_single_instance::init(|_app, argv, _cwd| {
-            println!("a new app instance was opened with {argv:?} and the deep link event was already triggered");
-            // when defining deep link schemes at runtime, you must also check `argv` here
-        }));
         tauri_builder =
-            tauri_builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-                let _ = app
-                    .get_webview_window("main")
-                    .expect("no main window")
-                    .set_focus();
+            tauri_builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                log::info!("a new app instance was opened with {argv:?}");
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_focus();
+                }
             }));
     }
 
@@ -169,6 +165,7 @@ fn initialize_app() -> Result<(), String> {
             AUTHENTICATOR.set(tokio::sync::RwLock::new(VRChatAPIClientAuthenticator::new(
                 String::new(),
             )));
+            MEMO_MANAGER.set(RwLock::new(MemoManager::empty()));
             Err(e)
         }
     }
