@@ -98,13 +98,13 @@ impl ApiService {
         init: &tokio::sync::RwLock<InitState>,
     ) -> Result<(), String> {
         let mut auth_lock = auth.write().await;
-        let mut init_lock = init.write().await;
         match auth_lock.verify_token().await {
             Ok(auth::VRChatAuthStatus::Success(cookies, user)) => {
                 // Store cookies and update AUTHENTICATOR state
                 FileService::write_auth(&cookies).map_err(|e| e.to_string())?;
                 log::info!("Username: {}, ID: {}", user.username, user.id);
                 auth_lock.update_user_info(user.username);
+                let mut init_lock = init.write().await;
                 init_lock.user_id = user.id.clone();
                 Ok(())
             }
@@ -146,15 +146,9 @@ impl ApiService {
         let status = result.unwrap();
 
         match status {
-            auth::VRChatAuthStatus::Success(cookies, user) => {
-                // Store cookies and update AUTHENTICATOR state
+            auth::VRChatAuthStatus::Success(cookies, _user) => {
+                // Persist auth cookies to disk
                 FileService::write_auth(&cookies).map_err(|e| e.to_string())?;
-
-                // Save the cookie store to disk
-                let cookie_store = Self::initialize_with_cookies(cookies);
-                Self::save_cookie_store(cookie_store)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 Ok(())
             }
             auth::VRChatAuthStatus::Requires2FA => Err("2fa-required".to_string()),
