@@ -122,12 +122,23 @@ impl FileService {
     /// # Errors
     /// Returns a FileError if the data could not be written
     fn atomic_write(path: &PathBuf, data: &str) -> Result<(), FileError> {
-        // If the file exists, create a backup first
+        // If the file exists and isn't corrupted, create a backup before overwriting
         if path.exists() {
-            let backup_path = Self::get_backup_path(path);
-            if let Err(e) = fs::copy(path, &backup_path) {
-                log::warn!("Failed to create backup at {:?}: {}", backup_path, e);
-                // Continue anyway - we still want to write the new data
+            let should_backup = match fs::read_to_string(path) {
+                Ok(existing) => !Self::is_file_corrupted_with_null_bytes(&existing),
+                Err(_) => false,
+            };
+            if should_backup {
+                let backup_path = Self::get_backup_path(path);
+                if let Err(e) = fs::copy(path, &backup_path) {
+                    log::error!("Failed to create backup at {:?}: {}", backup_path, e);
+                    return Err(FileError::FileWriteError);
+                }
+            } else {
+                log::warn!(
+                    "Skipping backup of {:?} because existing file is unreadable or corrupted",
+                    path
+                );
             }
         }
 
