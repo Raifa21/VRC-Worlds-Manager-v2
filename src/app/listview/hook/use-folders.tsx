@@ -123,9 +123,12 @@ export function useFolders() {
   };
 
   const importFolder = async (UUID: string) => {
+    const loadingToastId = toast.info(t('listview-page:importing-folder'), {
+      duration: Infinity,
+    });
     try {
-      toast(t('listview-page:importing-folder'), { duration: 5000 });
       const result = await commands.downloadFolder(UUID);
+      toast.dismiss(loadingToastId);
       if (result.status === 'ok') {
         const folderName = result.data[0];
         const hiddenWorlds = result.data[1];
@@ -134,20 +137,21 @@ export function useFolders() {
         if (hiddenWorlds.length > 0) {
           setPopup('showImportedFolderContainsHidden', hiddenWorlds);
         }
-        toast(t('listview-page:folder-imported-title'), {
+        toast.success(t('listview-page:folder-imported-title'), {
           description: t(
             'listview-page:folder-imported-description',
             result.data[0],
           ),
         });
       } else {
-        toast(t('general:error-title'), {
+        toast.error(t('general:error-title'), {
           description: t('listview-page:error-import-folder'),
         });
       }
     } catch (e) {
+      toast.dismiss(loadingToastId);
       error(`Failed to import folder: ${e}`);
-      toast(t('general:error-title'), {
+      toast.error(t('general:error-title'), {
         description: t('listview-page:error-import-folder'),
       });
     }
