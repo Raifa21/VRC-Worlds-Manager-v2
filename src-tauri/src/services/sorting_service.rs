@@ -86,7 +86,7 @@ impl SortingService {
         let ascending = sort_direction == "asc";
         let need_author = sort_field == "authorName";
 
-        // Precompute normalized keys once per item (O(N) allocations instead of O(N log N))
+        // Precompute normalized keys once per item (O(N) allocations)
         let mut keyed: Vec<(WorldDisplayData, String, Option<String>)> = worlds
             .into_iter()
             .map(|w| {
