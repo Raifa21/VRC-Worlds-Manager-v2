@@ -11,6 +11,13 @@ pub struct MemoManager {
 }
 
 impl MemoManager {
+    pub fn empty() -> Self {
+        Self {
+            path: PathBuf::new(),
+            memo: HashMap::new(),
+        }
+    }
+
     pub fn load(path: PathBuf) -> Result<Self, String> {
         if !path.exists() {
             return Ok(Self {
