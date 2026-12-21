@@ -11,7 +11,9 @@ interface WorldCardPreviewProps {
   imageOverlay?: React.ReactNode;
 }
 
-export function WorldCardPreview(props: WorldCardPreviewProps) {
+export const WorldCardPreview = React.memo(function WorldCardPreview(
+  props: WorldCardPreviewProps,
+) {
   const { size, world, imageOverlay } = props;
   const { t } = useLocalization();
   const { supporters } = usePatreonContext();
@@ -109,4 +111,4 @@ export function WorldCardPreview(props: WorldCardPreviewProps) {
       )}
     </div>
   );
-}
+});
