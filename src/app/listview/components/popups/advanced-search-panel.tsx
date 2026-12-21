@@ -11,8 +11,13 @@ import SingleFilterItemSelector from '@/components/single-filter-item-selector';
 import MultiFilterItemSelector from '@/components/multi-filter-item-selector';
 import { useLocalization } from '@/hooks/use-localization';
 import { Input } from '@/components/ui/input';
+import { DatePicker } from '@/components/ui/date-picker';
 import { useFolders } from '@/app/listview/hook/use-folders';
-import { useWorldFiltersStore } from '@/app/listview/hook/use-filters';
+import {
+  PLATFORM_OPTIONS,
+  useWorldFiltersStore,
+} from '@/app/listview/hook/use-filters';
+import { Platform } from '@/lib/bindings';
 
 interface AdvancedSearchPanelProps {
   onClose: () => void;
@@ -24,11 +29,27 @@ export function AdvancedSearchPanel({ onClose }: AdvancedSearchPanelProps) {
   const {
     authorFilter,
     tagFilters,
+    excludeTagFilters,
     folderFilters,
+    platformFilters,
+    minCapacity,
+    maxCapacity,
+    publicationDateFrom,
+    publicationDateTo,
+    lastUpdatedFrom,
+    lastUpdatedTo,
     memoTextFilter,
     setAuthorFilter,
     setTagFilters,
+    setExcludeTagFilters,
     setFolderFilters,
+    setPlatformFilters,
+    setMinCapacity,
+    setMaxCapacity,
+    setPublicationDateFrom,
+    setPublicationDateTo,
+    setLastUpdatedFrom,
+    setLastUpdatedTo,
     setMemoTextFilter,
     clearFilters,
     availableAuthors,
@@ -39,9 +60,23 @@ export function AdvancedSearchPanel({ onClose }: AdvancedSearchPanelProps) {
     clearFilters();
   };
 
+  const togglePlatform = (platform: Platform) => {
+    if (platformFilters.includes(platform)) {
+      setPlatformFilters(platformFilters.filter((p) => p !== platform));
+    } else {
+      setPlatformFilters([...platformFilters, platform]);
+    }
+  };
+
+  const parseCapacityInput = (raw: string): number | null => {
+    if (raw.trim() === '') return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isNaN(parsed) || parsed < 0 ? null : parsed;
+  };
+
   return (
     <Dialog open={true} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[500px]">
+      <DialogContent className="sm:max-w-[520px] max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t('advanced-search:title')}</DialogTitle>
         </DialogHeader>
@@ -63,10 +98,29 @@ export function AdvancedSearchPanel({ onClose }: AdvancedSearchPanelProps) {
             <MultiFilterItemSelector
               placeholder={t('advanced-search:search-tags')}
               values={tagFilters}
-              candidates={availableTags.map((t) => ({ label: t, value: t }))}
+              candidates={availableTags.map((tag) => ({
+                label: tag,
+                value: tag,
+              }))}
               onValuesChange={setTagFilters}
               allowCustomValues={false}
               id="Tag"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="exclude-tag-filter">
+              {t('advanced-search:exclude-tags')}
+            </Label>
+            <MultiFilterItemSelector
+              placeholder={t('advanced-search:search-exclude-tags')}
+              values={excludeTagFilters}
+              candidates={availableTags.map((tag) => ({
+                label: tag,
+                value: tag,
+              }))}
+              onValuesChange={setExcludeTagFilters}
+              allowCustomValues={false}
+              id="ExcludeTag"
             />
           </div>
           <div className="space-y-2">
@@ -82,6 +136,108 @@ export function AdvancedSearchPanel({ onClose }: AdvancedSearchPanelProps) {
               allowCustomValues={false}
               id="Folder"
             />
+          </div>
+          <div className="space-y-2">
+            <Label>{t('advanced-search:platform')}</Label>
+            <div className="flex flex-wrap gap-2">
+              {PLATFORM_OPTIONS.map((opt) => {
+                const active = platformFilters.includes(opt.value);
+                return (
+                  <Button
+                    key={opt.value}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    onClick={() => togglePlatform(opt.value)}
+                  >
+                    {opt.label}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>{t('advanced-search:capacity')}</Label>
+            <div className="flex items-center gap-2">
+              <Input
+                type="number"
+                min={0}
+                max={maxCapacity ?? undefined}
+                value={minCapacity ?? ''}
+                onChange={(e) =>
+                  setMinCapacity(parseCapacityInput(e.target.value))
+                }
+                onBlur={() => {
+                  if (
+                    minCapacity !== null &&
+                    maxCapacity !== null &&
+                    minCapacity > maxCapacity
+                  ) {
+                    setMinCapacity(maxCapacity);
+                  }
+                }}
+                placeholder={t('advanced-search:min-capacity')}
+              />
+              <span className="text-muted-foreground text-sm">–</span>
+              <Input
+                type="number"
+                min={minCapacity ?? 0}
+                value={maxCapacity ?? ''}
+                onChange={(e) =>
+                  setMaxCapacity(parseCapacityInput(e.target.value))
+                }
+                onBlur={() => {
+                  if (
+                    minCapacity !== null &&
+                    maxCapacity !== null &&
+                    maxCapacity < minCapacity
+                  ) {
+                    setMaxCapacity(minCapacity);
+                  }
+                }}
+                placeholder={t('advanced-search:max-capacity')}
+              />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>{t('advanced-search:publication-date')}</Label>
+            <div className="flex items-center gap-2">
+              <DatePicker
+                value={publicationDateFrom}
+                onChange={setPublicationDateFrom}
+                maxDate={publicationDateTo || undefined}
+                align="start"
+                side="top"
+              />
+              <span className="text-muted-foreground text-sm">–</span>
+              <DatePicker
+                value={publicationDateTo}
+                onChange={setPublicationDateTo}
+                minDate={publicationDateFrom || undefined}
+                align="end"
+                side="top"
+              />
+            </div>
+          </div>
+          <div className="space-y-2">
+            <Label>{t('advanced-search:last-updated')}</Label>
+            <div className="flex items-center gap-2">
+              <DatePicker
+                value={lastUpdatedFrom}
+                onChange={setLastUpdatedFrom}
+                maxDate={lastUpdatedTo || undefined}
+                align="start"
+                side="top"
+              />
+              <span className="text-muted-foreground text-sm">–</span>
+              <DatePicker
+                value={lastUpdatedTo}
+                onChange={setLastUpdatedTo}
+                minDate={lastUpdatedFrom || undefined}
+                align="end"
+                side="top"
+              />
+            </div>
           </div>
           <div className="space-y-2">
             <Label htmlFor="memo-text-filter">{t('general:memo')}</Label>

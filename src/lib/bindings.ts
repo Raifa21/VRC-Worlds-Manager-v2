@@ -1159,6 +1159,7 @@ export type WorldDisplayData = {
   folders: string[];
   tags: string[];
   capacity: number;
+  publicationDate: string | null;
 };
 
 /** tauri-specta globals **/

@@ -227,6 +227,7 @@ pub fn set_sort_preferences(sort_field: String, sort_direction: String) -> Resul
         "capacity",
         "dateAdded",
         "lastUpdated",
+        "publicationDate",
     ];
     let valid_directions = ["asc", "desc"];
 

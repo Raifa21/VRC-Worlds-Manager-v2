@@ -41,6 +41,10 @@ impl SortingService {
             "capacity" => a.api_data.capacity.cmp(&b.api_data.capacity),
             "dateAdded" => a.user_data.date_added.cmp(&b.user_data.date_added),
             "lastUpdated" => a.api_data.last_update.cmp(&b.api_data.last_update),
+            "publicationDate" => a
+                .api_data
+                .publication_date
+                .cmp(&b.api_data.publication_date),
             _ => Ordering::Equal,
         }
     }
@@ -58,6 +62,7 @@ impl SortingService {
             "capacity" => a.capacity.cmp(&b.capacity),
             "dateAdded" => a.date_added.cmp(&b.date_added),
             "lastUpdated" => a.last_updated.cmp(&b.last_updated),
+            "publicationDate" => a.publication_date.cmp(&b.publication_date),
             _ => Ordering::Equal,
         }
     }
@@ -92,6 +97,14 @@ impl SortingService {
         let ascending = sort_direction == "asc";
 
         worlds.sort_by(|a, b| {
+            // Keep worlds without a publicationDate at the bottom regardless of asc/desc
+            if sort_field == "publicationDate" {
+                match (&a.api_data.publication_date, &b.api_data.publication_date) {
+                    (Some(_), None) => return Ordering::Less,
+                    (None, Some(_)) => return Ordering::Greater,
+                    _ => {}
+                }
+            }
             let ordering = Self::sort_field_ordering_for_model(a, b, sort_field);
             let ordering = Self::apply_stable_tiebreakers_model(a, b, ordering);
             Self::apply_direction(ordering, ascending)
@@ -108,6 +121,14 @@ impl SortingService {
         let ascending = sort_direction == "asc";
 
         worlds.sort_by(|a, b| {
+            // Keep worlds without a publicationDate at the bottom regardless of asc/desc
+            if sort_field == "publicationDate" {
+                match (&a.publication_date, &b.publication_date) {
+                    (Some(_), None) => return Ordering::Less,
+                    (None, Some(_)) => return Ordering::Greater,
+                    _ => {}
+                }
+            }
             let ordering = Self::sort_field_ordering_for_display(a, b, sort_field);
             let ordering = Self::apply_stable_tiebreakers_display(a, b, ordering);
             Self::apply_direction(ordering, ascending)
@@ -188,6 +209,7 @@ mod tests {
             folders: vec![],
             tags: vec![],
             capacity,
+            publication_date: None,
         }
     }
 
@@ -530,5 +552,59 @@ mod tests {
 
         assert_eq!(sorted.len(), 1);
         assert_eq!(sorted[0].api_data.world_name, "Only World");
+    }
+
+    #[test]
+    fn test_sort_by_publication_date_none_always_last() {
+        let mut w1 = create_test_world_display_data(
+            "1",
+            "Old World",
+            "Author1",
+            100,
+            10,
+            16,
+            "2024-01-01",
+            "2024-01-01",
+        );
+        w1.publication_date = Some("2022-05-10".to_string());
+
+        let mut w2 = create_test_world_display_data(
+            "2",
+            "No Pub Date",
+            "Author2",
+            100,
+            10,
+            16,
+            "2024-01-01",
+            "2024-01-01",
+        );
+        w2.publication_date = None;
+
+        let mut w3 = create_test_world_display_data(
+            "3",
+            "New World",
+            "Author3",
+            100,
+            10,
+            16,
+            "2024-01-01",
+            "2024-01-01",
+        );
+        w3.publication_date = Some("2025-01-15".to_string());
+
+        let asc = SortingService::sort_world_display_data(
+            vec![w1.clone(), w2.clone(), w3.clone()],
+            "publicationDate",
+            "asc",
+        );
+        assert_eq!(asc[0].world_id, "1");
+        assert_eq!(asc[1].world_id, "3");
+        assert_eq!(asc[2].world_id, "2");
+
+        let desc =
+            SortingService::sort_world_display_data(vec![w1, w2, w3], "publicationDate", "desc");
+        assert_eq!(desc[0].world_id, "3");
+        assert_eq!(desc[1].world_id, "1");
+        assert_eq!(desc[2].world_id, "2");
     }
 }

@@ -1,4 +1,4 @@
-import { commands, WorldDisplayData } from '@/lib/bindings';
+import { commands, Platform, WorldDisplayData } from '@/lib/bindings';
 import { create } from 'zustand';
 import { useEffect, useRef } from 'react';
 import { toRomaji } from 'wanakana';
@@ -6,21 +6,43 @@ import { error, info } from '@tauri-apps/plugin-log';
 import { toast } from 'sonner';
 import { useLocalization } from '@/hooks/use-localization';
 
-type SortField =
+export type SortField =
   | 'name'
   | 'authorName'
   | 'visits'
   | 'favorites'
   | 'capacity'
   | 'dateAdded'
-  | 'lastUpdated';
+  | 'lastUpdated'
+  | 'publicationDate';
+
+export const PLATFORM_OPTIONS: { value: Platform; label: string }[] = [
+  { value: 'standalonewindows', label: 'PC' },
+  { value: 'android', label: 'Quest (Android)' },
+  { value: 'ios', label: 'iOS' },
+];
+
+export const PLATFORM_LABELS: Record<Platform, string> = {
+  standalonewindows: 'PC',
+  android: 'Quest',
+  ios: 'iOS',
+  unknownplatform: 'Unknown',
+};
 
 interface FilterState {
   sortField: SortField;
   sortDirection: 'asc' | 'desc';
   authorFilter: string;
   tagFilters: string[];
+  excludeTagFilters: string[];
   folderFilters: string[];
+  platformFilters: Platform[];
+  minCapacity: number | null;
+  maxCapacity: number | null;
+  publicationDateFrom: string;
+  publicationDateTo: string;
+  lastUpdatedFrom: string;
+  lastUpdatedTo: string;
   memoTextFilter: string;
   searchQuery: string;
   filteredWorlds: WorldDisplayData[];
@@ -30,7 +52,15 @@ interface FilterState {
   setSortDirection: (dir: 'asc' | 'desc') => void;
   setAuthorFilter: (author: string) => void;
   setTagFilters: (tags: string[]) => void;
+  setExcludeTagFilters: (tags: string[]) => void;
   setFolderFilters: (folders: string[]) => void;
+  setPlatformFilters: (platforms: Platform[]) => void;
+  setMinCapacity: (capacity: number | null) => void;
+  setMaxCapacity: (capacity: number | null) => void;
+  setPublicationDateFrom: (date: string) => void;
+  setPublicationDateTo: (date: string) => void;
+  setLastUpdatedFrom: (date: string) => void;
+  setLastUpdatedTo: (date: string) => void;
   setMemoTextFilter: (memo: string) => void;
   setSearchQuery: (query: string) => void;
   setFilteredWorlds: (worlds: WorldDisplayData[]) => void;
@@ -44,7 +74,15 @@ export const useWorldFiltersStore = create<FilterState>((set) => ({
   sortDirection: 'desc',
   authorFilter: '',
   tagFilters: [],
+  excludeTagFilters: [],
   folderFilters: [],
+  platformFilters: [],
+  minCapacity: null,
+  maxCapacity: null,
+  publicationDateFrom: '',
+  publicationDateTo: '',
+  lastUpdatedFrom: '',
+  lastUpdatedTo: '',
   memoTextFilter: '',
   searchQuery: '',
   filteredWorlds: [],
@@ -73,7 +111,15 @@ export const useWorldFiltersStore = create<FilterState>((set) => ({
   },
   setAuthorFilter: (author) => set({ authorFilter: author }),
   setTagFilters: (tags) => set({ tagFilters: tags }),
+  setExcludeTagFilters: (tags) => set({ excludeTagFilters: tags }),
   setFolderFilters: (folders) => set({ folderFilters: folders }),
+  setPlatformFilters: (platforms) => set({ platformFilters: platforms }),
+  setMinCapacity: (capacity) => set({ minCapacity: capacity }),
+  setMaxCapacity: (capacity) => set({ maxCapacity: capacity }),
+  setPublicationDateFrom: (date) => set({ publicationDateFrom: date }),
+  setPublicationDateTo: (date) => set({ publicationDateTo: date }),
+  setLastUpdatedFrom: (date) => set({ lastUpdatedFrom: date }),
+  setLastUpdatedTo: (date) => set({ lastUpdatedTo: date }),
   setMemoTextFilter: (memo) => set({ memoTextFilter: memo }),
   setSearchQuery: (query) => set({ searchQuery: query }),
   setFilteredWorlds: (worlds) => set({ filteredWorlds: worlds }),
@@ -83,7 +129,15 @@ export const useWorldFiltersStore = create<FilterState>((set) => ({
     set({
       authorFilter: '',
       tagFilters: [],
+      excludeTagFilters: [],
       folderFilters: [],
+      platformFilters: [],
+      minCapacity: null,
+      maxCapacity: null,
+      publicationDateFrom: '',
+      publicationDateTo: '',
+      lastUpdatedFrom: '',
+      lastUpdatedTo: '',
       memoTextFilter: '',
       searchQuery: '',
     }),
@@ -96,6 +150,7 @@ export function getDefaultDirection(field: SortField): 'asc' | 'desc' {
     case 'capacity':
     case 'dateAdded':
     case 'lastUpdated':
+    case 'publicationDate':
       return 'desc';
     default:
       return 'asc';
@@ -113,8 +168,24 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     setAuthorFilter,
     tagFilters,
     setTagFilters,
+    excludeTagFilters,
+    setExcludeTagFilters,
     folderFilters,
     setFolderFilters,
+    platformFilters,
+    setPlatformFilters,
+    minCapacity,
+    setMinCapacity,
+    maxCapacity,
+    setMaxCapacity,
+    publicationDateFrom,
+    setPublicationDateFrom,
+    publicationDateTo,
+    setPublicationDateTo,
+    lastUpdatedFrom,
+    setLastUpdatedFrom,
+    lastUpdatedTo,
+    setLastUpdatedTo,
     memoTextFilter,
     setMemoTextFilter,
     clearFilters,
@@ -166,6 +237,9 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     const searchLower = searchQuery.trim().toLowerCase();
     const activeAuthor = authorFilter.trim().toLowerCase();
     const activeTagsLower = tagFilters.map((t) => t.toLowerCase());
+    const activeExcludeTagsLower = excludeTagFilters.map((t) =>
+      t.toLowerCase(),
+    );
     const activeFoldersLower = folderFilters.map((f) => f.toLowerCase());
     const hasMemoFilter = memoTextFilter.trim().length > 0;
 
@@ -206,6 +280,67 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
         });
         if (!allTagsFound) {
           rejectCounters.tag++;
+          return false;
+        }
+      }
+
+      if (activeExcludeTagsLower.length > 0 && world.tags?.length) {
+        const worldTagsLower = world.tags.map((wt) => wt.toLowerCase());
+        const hasExcludedTag = activeExcludeTagsLower.some((tag) => {
+          if (tag.startsWith('custom:')) {
+            return worldTagsLower.some((wTag) => wTag === tag);
+          }
+          const prefixed = `author_tag_${tag}`;
+          return worldTagsLower.some((wTag) => wTag === prefixed);
+        });
+        if (hasExcludedTag) {
+          rejectCounters.tag++;
+          return false;
+        }
+      }
+
+      if (platformFilters.length > 0) {
+        const matchesAllPlatforms = platformFilters.every((p) =>
+          world.platform.includes(p),
+        );
+        if (!matchesAllPlatforms) {
+          return false;
+        }
+      }
+
+      if (minCapacity !== null && world.capacity < minCapacity) {
+        return false;
+      }
+      if (maxCapacity !== null && world.capacity > maxCapacity) {
+        return false;
+      }
+
+      if (publicationDateFrom || publicationDateTo) {
+        const pubDate = world.publicationDate
+          ? world.publicationDate.slice(0, 10)
+          : '';
+        if (!pubDate) {
+          return false;
+        }
+        if (publicationDateFrom && pubDate < publicationDateFrom) {
+          return false;
+        }
+        if (publicationDateTo && pubDate > publicationDateTo) {
+          return false;
+        }
+      }
+
+      if (lastUpdatedFrom || lastUpdatedTo) {
+        const updatedDate = world.lastUpdated
+          ? world.lastUpdated.slice(0, 10)
+          : '';
+        if (!updatedDate) {
+          return false;
+        }
+        if (lastUpdatedFrom && updatedDate < lastUpdatedFrom) {
+          return false;
+        }
+        if (lastUpdatedTo && updatedDate > lastUpdatedTo) {
           return false;
         }
       }
@@ -393,7 +528,15 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     searchQuery,
     authorFilter,
     tagFilters,
+    excludeTagFilters,
     folderFilters,
+    platformFilters,
+    minCapacity,
+    maxCapacity,
+    publicationDateFrom,
+    publicationDateTo,
+    lastUpdatedFrom,
+    lastUpdatedTo,
     memoTextFilter,
     sortField,
     sortDirection,
@@ -412,8 +555,24 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     setAuthorFilter,
     tagFilters,
     setTagFilters,
+    excludeTagFilters,
+    setExcludeTagFilters,
     folderFilters,
     setFolderFilters,
+    platformFilters,
+    setPlatformFilters,
+    minCapacity,
+    setMinCapacity,
+    maxCapacity,
+    setMaxCapacity,
+    publicationDateFrom,
+    setPublicationDateFrom,
+    publicationDateTo,
+    setPublicationDateTo,
+    lastUpdatedFrom,
+    setLastUpdatedFrom,
+    lastUpdatedTo,
+    setLastUpdatedTo,
     memoTextFilter,
     setMemoTextFilter,
     clearFilters,
@@ -442,6 +601,8 @@ function getSortValue(world: WorldDisplayData, field: SortField): any {
       return world.dateAdded;
     case 'lastUpdated':
       return world.lastUpdated;
+    case 'publicationDate':
+      return world.publicationDate ?? null;
     default:
       return undefined;
   }

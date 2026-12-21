@@ -289,6 +289,19 @@ impl TryInto<WorldDisplayData> for VRChatWorld {
     fn try_into(self) -> Result<WorldDisplayData, Self::Error> {
         let platform: Vec<Platform> = extract_platforms(&self.unity_packages);
 
+        let publication_date =
+            if self.publication_date == "none" || self.publication_date.is_empty() {
+                None
+            } else {
+                DateTime::parse_from_rfc3339(&self.publication_date)
+                    .ok()
+                    .map(|dt| {
+                        dt.with_timezone(&chrono::Utc)
+                            .format("%Y-%m-%d")
+                            .to_string()
+                    })
+            };
+
         Ok(WorldDisplayData {
             world_id: self.id.clone(),
             name: self.name.clone(),
@@ -302,6 +315,7 @@ impl TryInto<WorldDisplayData> for VRChatWorld {
             folders: Vec::new(),
             tags: self.tags.clone(),
             capacity: self.capacity,
+            publication_date,
         })
     }
 }
