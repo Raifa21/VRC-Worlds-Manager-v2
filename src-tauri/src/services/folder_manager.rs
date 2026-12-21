@@ -4,6 +4,7 @@ use crate::definitions::{
     FolderModel, PreferenceModel, WorldApiData, WorldDetails, WorldDisplayData, WorldModel,
 };
 use crate::errors::{AppError, ConcurrencyError, EntityError, StateError};
+use crate::{FolderStore, WorldStore};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
@@ -45,8 +46,8 @@ impl FolderManager {
     pub fn add_world_to_folder(
         folder_name: String,
         world_id: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
         let mut folders_lock = folders
             .write()
@@ -54,26 +55,17 @@ impl FolderManager {
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
         let folder = folders_lock
-            .iter_mut()
-            .find(|f| f.folder_name == folder_name);
+            .get_mut(&folder_name)
+            .ok_or_else(|| EntityError::FolderNotFound(folder_name.clone()))?;
         let world = worlds_lock
-            .iter_mut()
-            .find(|w| w.api_data.world_id == world_id);
-
-        if folder.is_none() {
-            return Err(EntityError::FolderNotFound(folder_name).into());
-        }
-        if world.is_none() {
-            return Err(EntityError::WorldNotFound(world_id).into());
-        }
-        let folder = folder.unwrap();
-        let world = world.unwrap();
+            .get_mut(&world_id)
+            .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
 
         if !world.user_data.folders.iter().any(|f| f == &folder_name) {
-            folder.world_ids.push(world_id.clone());
-            world.user_data.folders.push(folder_name.clone());
+            folder.world_ids.push(world_id);
+            world.user_data.folders.push(folder_name);
         }
-        FileService::write_folders(&*folders_lock)?;
+        FileService::write_folders(&folders_lock)?;
         Ok(())
     }
 
@@ -81,8 +73,8 @@ impl FolderManager {
     pub fn add_worlds_to_folder(
         folder_name: String,
         world_ids: Vec<String>,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
         let mut folders_lock = folders
             .write()
@@ -90,20 +82,18 @@ impl FolderManager {
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
         let folder = folders_lock
-            .iter_mut()
-            .find(|f| f.folder_name == folder_name)
+            .get_mut(&folder_name)
             .ok_or_else(|| EntityError::FolderNotFound(folder_name.clone()))?;
 
-        let target_ids: HashSet<&str> = world_ids.iter().map(String::as_str).collect();
         let mut existing_in_folder: HashSet<String> = folder.world_ids.iter().cloned().collect();
 
-        for world in worlds_lock.iter_mut() {
-            if target_ids.contains(world.api_data.world_id.as_str()) {
+        for world_id in world_ids {
+            if let Some(world) = worlds_lock.get_mut(&world_id) {
                 if !world.user_data.folders.iter().any(|f| f == &folder_name) {
                     world.user_data.folders.push(folder_name.clone());
                 }
-                if existing_in_folder.insert(world.api_data.world_id.clone()) {
-                    folder.world_ids.push(world.api_data.world_id.clone());
+                if existing_in_folder.insert(world_id.clone()) {
+                    folder.world_ids.push(world_id);
                 }
             }
         }
@@ -130,8 +120,8 @@ impl FolderManager {
     pub fn remove_world_from_folder(
         folder_name: String,
         world_id: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
         let mut folders_lock = folders
             .write()
@@ -139,38 +129,19 @@ impl FolderManager {
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
         let folder = folders_lock
-            .iter_mut()
-            .find(|f| f.folder_name == folder_name);
+            .get_mut(&folder_name)
+            .ok_or_else(|| EntityError::FolderNotFound(folder_name.clone()))?;
         let world = worlds_lock
-            .iter_mut()
-            .find(|w| w.api_data.world_id == world_id);
-        if folder.is_none() {
-            return Err(EntityError::FolderNotFound(folder_name).into());
-        }
-        if world.is_none() {
-            return Err(EntityError::WorldNotFound(world_id).into());
-        }
-        let folder = folder.unwrap();
-        let world = world.unwrap();
+            .get_mut(&world_id)
+            .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
 
         if world.user_data.folders.contains(&folder_name) {
-            // Remove folder from world's folders
-            if let Some(index) = world
-                .user_data
-                .folders
-                .iter()
-                .position(|f| f == &folder_name)
-            {
-                world.user_data.folders.remove(index);
-            }
-            // Remove world from folder's world_ids
-            if let Some(index) = folder.world_ids.iter().position(|id| id == &world_id) {
-                folder.world_ids.remove(index);
-            }
+            world.user_data.folders.retain(|f| f != &folder_name);
+            folder.world_ids.retain(|id| id != &world_id);
         } else {
             return Err(EntityError::FolderNotFound(folder.folder_name.clone()).into());
         }
-        FileService::write_folders(&*folders_lock)?;
+        FileService::write_folders(&folders_lock)?;
         Ok(())
     }
 
@@ -191,39 +162,32 @@ impl FolderManager {
     /// Returns an error if the worlds lock is poisoned
     pub fn hide_world(
         world_id: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
-        // Acquire folders before worlds to match global lock ordering and avoid AB-BA deadlock
-        let folders_lock = folders
+        // Lock order: folders -> worlds
+        let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
         let world = worlds_lock
-            .iter_mut()
-            .find(|w| w.api_data.world_id == world_id);
-        if world.is_none() {
-            return Err(EntityError::WorldNotFound(world_id).into());
-        }
-        let world = world.unwrap();
+            .get_mut(&world_id)
+            .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
         world.user_data.hidden = true;
 
-        let folders_to_remove: Vec<String> = folders_lock
-            .iter()
-            .filter(|folder| folder.world_ids.contains(&world_id))
-            .map(|folder| folder.folder_name.clone())
-            .collect();
-        drop(folders_lock);
-        FileService::write_worlds(&*worlds_lock)?;
-        drop(worlds_lock);
+        let mut modified_folders = false;
+        for folder in folders_lock.values_mut() {
+            let before = folder.world_ids.len();
+            folder.world_ids.retain(|id| id != &world_id);
+            if folder.world_ids.len() != before {
+                modified_folders = true;
+            }
+        }
+        world.user_data.folders.clear();
 
-        for folder_name in folders_to_remove {
-            FolderManager::remove_world_from_folder(
-                folder_name,
-                world_id.clone(),
-                folders,
-                worlds,
-            )?;
+        FileService::write_worlds(&worlds_lock)?;
+        if modified_folders {
+            FileService::write_folders(&folders_lock)?;
         }
 
         Ok(())
@@ -247,34 +211,32 @@ impl FolderManager {
     /// Returns an error if the worlds lock is poisoned
     pub fn unhide_world(
         world_id: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
-        // Acquire folders before worlds to match global lock ordering and avoid AB-BA deadlock
-        let folders_lock = folders
+        // Lock order: folders -> worlds
+        let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
         let world = worlds_lock
-            .iter_mut()
-            .find(|w| w.api_data.world_id == world_id);
-        if world.is_none() {
-            return Err(EntityError::WorldNotFound(world_id).into());
-        }
-        let world = world.unwrap();
+            .get_mut(&world_id)
+            .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
         world.user_data.hidden = false;
 
-        let folders_to_add: Vec<String> = folders_lock
-            .iter()
-            .filter(|folder| world.user_data.folders.contains(&folder.folder_name))
-            .map(|folder| folder.folder_name.clone())
-            .collect();
-        drop(folders_lock);
-        FileService::write_worlds(&*worlds_lock)?;
-        drop(worlds_lock);
+        let mut modified_folders = false;
+        for folder_name in &world.user_data.folders {
+            if let Some(folder) = folders_lock.get_mut(folder_name) {
+                if !folder.world_ids.contains(&world_id) {
+                    folder.world_ids.push(world_id.clone());
+                    modified_folders = true;
+                }
+            }
+        }
 
-        for folder_name in folders_to_add {
-            FolderManager::add_world_to_folder(folder_name, world_id.clone(), folders, worlds)?;
+        FileService::write_worlds(&worlds_lock)?;
+        if modified_folders {
+            FileService::write_folders(&folders_lock)?;
         }
 
         Ok(())
@@ -291,13 +253,14 @@ impl FolderManager {
     /// # Errors
     /// Returns an error if the folders lock is poisoned
     #[must_use]
-    pub fn get_folders(folders: &RwLock<Vec<FolderModel>>) -> Result<Vec<FolderData>, AppError> {
+    pub fn get_folders(folders: &RwLock<FolderStore>) -> Result<Vec<FolderData>, AppError> {
         let folders_lock = folders.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        let mut folder_data: Vec<FolderData> = Vec::new();
-        for folder in folders_lock.iter() {
-            let world_count = folder.world_ids.len() as u16;
-            folder_data.push(FolderData::new(folder.folder_name.clone(), world_count));
-        }
+        let folder_data = folders_lock
+            .values()
+            .map(|folder| {
+                FolderData::new(folder.folder_name.clone(), folder.world_ids.len() as u16)
+            })
+            .collect();
         Ok(folder_data)
     }
     /// Returns a unique name for a folder, as a string
@@ -318,7 +281,7 @@ impl FolderManager {
     #[must_use]
     fn increment_folder_name(
         name: String,
-        folders: &RwLock<Vec<FolderModel>>,
+        folders: &RwLock<FolderStore>,
     ) -> Result<String, AppError> {
         let folders_lock = folders.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
@@ -338,7 +301,7 @@ impl FolderManager {
             }
         }
         // if not, check if the name already exists
-        while folders_lock.iter().any(|f| f.folder_name == new_name) {
+        while folders_lock.contains_key(&new_name) {
             log::info!("Folder name exists: {}", new_name);
             new_name = format!("{} ({})", base_name, count);
             count += 1;
@@ -359,20 +322,17 @@ impl FolderManager {
     /// # Errors
     /// Returns an error if the folders lock is poisoned
     #[must_use]
-    pub fn create_folder(
-        name: String,
-        folders: &RwLock<Vec<FolderModel>>,
-    ) -> Result<String, AppError> {
+    pub fn create_folder(name: String, folders: &RwLock<FolderStore>) -> Result<String, AppError> {
         let new_name = FolderManager::increment_folder_name(name, folders)?;
 
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
 
-        let new_folder = FolderModel::new(new_name);
-        folders_lock.push(new_folder.clone());
-        FileService::write_folders(&*folders_lock)?;
-        Ok(new_folder.folder_name)
+        let new_folder = FolderModel::new(new_name.clone());
+        folders_lock.insert(new_name.clone(), new_folder);
+        FileService::write_folders(&folders_lock)?;
+        Ok(new_name)
     }
 
     /// Delete a folder by name
@@ -391,23 +351,19 @@ impl FolderManager {
     /// Returns an error if the folder is not found
     pub fn delete_folder(
         name: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
-        // Acquire folders before worlds to match global lock ordering
+        // Lock order: folders -> worlds
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
-        let folder_index = folders_lock.iter().position(|f| f.folder_name == name);
-        match folder_index {
-            Some(index) => {
-                let removed = folders_lock.remove(index);
-                let removed_ids: HashSet<&str> =
-                    removed.world_ids.iter().map(String::as_str).collect();
-                for world in worlds_lock.iter_mut() {
-                    if removed_ids.contains(world.api_data.world_id.as_str()) {
+        match folders_lock.shift_remove(&name) {
+            Some(removed) => {
+                for world_id in &removed.world_ids {
+                    if let Some(world) = worlds_lock.get_mut(world_id) {
                         world.user_data.folders.retain(|f| f != &name);
                     }
                 }
@@ -433,15 +389,14 @@ impl FolderManager {
     pub fn move_folder(
         folder_name: String,
         new_index: usize,
-        folders: &RwLock<Vec<FolderModel>>,
+        folders: &RwLock<FolderStore>,
     ) -> Result<(), AppError> {
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
 
         let current_index = folders_lock
-            .iter()
-            .position(|f| f.folder_name == folder_name)
+            .get_index_of(&folder_name)
             .ok_or_else(|| EntityError::FolderNotFound(folder_name))?;
         // Reject invalid destinations before changing the folder order.
         if new_index >= folders_lock.len() {
@@ -449,8 +404,7 @@ impl FolderManager {
         }
         // Keep the in-memory order unchanged until saving succeeds.
         let mut reordered = folders_lock.clone();
-        let folder = reordered.remove(current_index);
-        reordered.insert(new_index, folder);
+        reordered.move_index(current_index, new_index);
         FileService::write_folders(&reordered)?;
         *folders_lock = reordered;
         Ok(())
@@ -479,8 +433,8 @@ impl FolderManager {
     pub fn rename_folder(
         old_name: String,
         new_name: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
         preferences: &RwLock<PreferenceModel>,
     ) -> Result<(), AppError> {
         let mut preferences_lock = preferences
@@ -499,29 +453,29 @@ impl FolderManager {
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
-        let folder_index = folders_lock.iter().position(|f| f.folder_name == old_name);
-        match folder_index {
-            Some(index) => {
-                let world_ids = folders_lock[index].world_ids.clone();
-                folders_lock[index].folder_name = new_name.clone();
-                FileService::write_folders(&*folders_lock)?;
-                drop(folders_lock);
-                for world_id in world_ids {
-                    if let Some(world) = worlds_lock
-                        .iter_mut()
-                        .find(|w| w.api_data.world_id == world_id)
-                    {
-                        world.user_data.folders.retain(|folder| folder != &old_name);
-                        if !world.user_data.folders.contains(&new_name) {
-                            world.user_data.folders.push(new_name.clone());
-                        }
-                    }
+        let Some(index) = folders_lock.get_index_of(&old_name) else {
+            return Err(EntityError::FolderNotFound(old_name).into());
+        };
+
+        let mut reordered = folders_lock.clone();
+        let (_, mut folder) = reordered.shift_remove_index(index).unwrap();
+        let world_ids = folder.world_ids.clone();
+        folder.folder_name = new_name.clone();
+        reordered.shift_insert(index, new_name.clone(), folder);
+        FileService::write_folders(&reordered)?;
+        *folders_lock = reordered;
+        drop(folders_lock);
+
+        for world_id in world_ids {
+            if let Some(world) = worlds_lock.get_mut(&world_id) {
+                world.user_data.folders.retain(|folder| folder != &old_name);
+                if !world.user_data.folders.contains(&new_name) {
+                    world.user_data.folders.push(new_name.clone());
                 }
-                FileService::write_worlds(&*worlds_lock)?;
-                Ok(())
             }
-            None => Err(EntityError::FolderNotFound(old_name).into()),
         }
+        FileService::write_worlds(&worlds_lock)?;
+        Ok(())
     }
 
     /// Get a world by its ID
@@ -536,12 +490,9 @@ impl FolderManager {
     /// # Errors
     /// Returns an error if the world is not found
     #[must_use]
-    fn get_world(
-        world_id: String,
-        worlds: &RwLock<Vec<WorldModel>>,
-    ) -> Result<WorldModel, AppError> {
+    fn get_world(world_id: String, worlds: &RwLock<WorldStore>) -> Result<WorldModel, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        match worlds_lock.iter().find(|w| w.api_data.world_id == world_id) {
+        match worlds_lock.get(&world_id) {
             Some(world) => Ok(world.clone()),
             None => Err(EntityError::WorldNotFound(world_id).into()),
         }
@@ -564,7 +515,7 @@ impl FolderManager {
 
     pub fn get_world_details(
         world_id: String,
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<WorldDetails, AppError> {
         let world = Self::get_world(world_id, worlds)?;
         Ok(world.to_world_details())
@@ -572,7 +523,7 @@ impl FolderManager {
 
     pub fn get_custom_tags(
         world_id: String,
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<Vec<String>, AppError> {
         let world = Self::get_world(world_id, worlds)?;
         Ok(world.user_data.custom_tags.clone())
@@ -581,13 +532,12 @@ impl FolderManager {
     pub fn set_custom_tags(
         world_id: String,
         tags: Vec<String>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<Vec<String>, AppError> {
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
         let world = worlds_lock
-            .iter_mut()
-            .find(|w| w.api_data.world_id == world_id)
+            .get_mut(&world_id)
             .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
 
         let mut seen = HashSet::new();
@@ -605,153 +555,80 @@ impl FolderManager {
         normalized.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
 
         world.user_data.custom_tags = normalized.clone();
-        FileService::write_worlds(&*worlds_lock)?;
+        FileService::write_worlds(&worlds_lock)?;
 
         Ok(normalized)
     }
 
-    /// Get the worlds in a folder by name
-    /// Calls get_world for each world ID in the folder
-    ///
-    /// # Arguments
-    /// * `folder_name` - The name of the folder
-    /// * `folders` - The list of folders, as a RwLock
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of world models
-    ///
-    /// # Errors
-    /// Returns an error if the folder is not found
-    /// Returns an error if the folders lock is poisoned
     #[must_use]
     pub fn get_worlds(
         folder_name: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<Vec<WorldDisplayData>, AppError> {
         let folders_lock = folders.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
+        let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
-        let folder = folders_lock.iter().find(|f| f.folder_name == folder_name);
-        match folder {
-            Some(folder) => {
-                let world_ids = folder.world_ids.clone();
-                let mut folder_worlds = vec![];
-                drop(folders_lock);
-                for world_id in world_ids {
-                    let world = Self::get_world(world_id, worlds)?;
-                    folder_worlds.push(world.to_display_data());
-                }
-                Ok(folder_worlds)
-            }
-            None => Err(EntityError::FolderNotFound(folder_name).into()),
+        let folder = folders_lock
+            .get(&folder_name)
+            .ok_or_else(|| EntityError::FolderNotFound(folder_name))?;
+
+        let mut folder_worlds = Vec::with_capacity(folder.world_ids.len());
+        for world_id in &folder.world_ids {
+            let world = worlds_lock
+                .get(world_id)
+                .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
+            folder_worlds.push(world.to_display_data());
         }
+        Ok(folder_worlds)
     }
 
-    /// Get all worlds
-    /// Hidden worlds are excluded.
-    ///
-    /// # Arguments
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of world models
-    ///
-    /// # Errors
-    /// Returns an error if the worlds lock is poisoned
     #[must_use]
-    pub fn get_all_worlds(
-        worlds: &RwLock<Vec<WorldModel>>,
-    ) -> Result<Vec<WorldDisplayData>, AppError> {
+    pub fn get_all_worlds(worlds: &RwLock<WorldStore>) -> Result<Vec<WorldDisplayData>, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        let worlds_lock = worlds_lock
-            .iter()
-            .filter(|w| w.user_data.hidden == false)
-            .cloned()
-            .collect::<Vec<WorldModel>>();
-        let all_worlds = worlds_lock.iter().map(|w| w.to_display_data()).collect();
+        let all_worlds = worlds_lock
+            .values()
+            .filter(|w| !w.user_data.hidden)
+            .map(|w| w.to_display_data())
+            .collect();
         Ok(all_worlds)
     }
 
-    /// Get all worlds that are Unclassified
-    /// Check all worlds, and return those that are not in any folder
-    /// This is done by checking if the world's folders list is empty, and the hidden flag is false
-    ///
-    /// # Arguments
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of world models
-    ///
-    /// # Errors
-    /// Returns an error if the worlds lock is poisoned
     #[must_use]
     pub fn get_unclassified_worlds(
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<Vec<WorldDisplayData>, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
         let unclassified_worlds = worlds_lock
-            .iter()
-            .filter(|w| w.user_data.folders.is_empty() && w.user_data.hidden == false)
-            .cloned()
+            .values()
+            .filter(|w| w.user_data.folders.is_empty() && !w.user_data.hidden)
             .map(|w| w.to_display_data())
             .collect();
         Ok(unclassified_worlds)
     }
-    /// Get all worlds that are Hidden
-    /// Check all worlds, and return those that are in any folder
-    /// This is done by checking if the hidden flag is true
-    ///
-    /// # Arguments
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of world models
-    ///
-    /// # Errors
-    /// Returns an error if the worlds lock is poisoned
+
     #[must_use]
     pub fn get_hidden_worlds(
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<Vec<WorldDisplayData>, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
         let hidden_worlds = worlds_lock
-            .iter()
-            .filter(|w| w.user_data.hidden == true)
-            .cloned()
+            .values()
+            .filter(|w| w.user_data.hidden)
             .map(|w| w.to_display_data())
             .collect();
         Ok(hidden_worlds)
     }
 
-    /// Adds worlds to data
-    /// This is called when the api returns a list of worlds
-    /// or when we add via the folder sharing feature
-    /// We check if the world is already in the list
-    /// If it is, we update the world data and set the last checked time
-    /// If it is not, we add the world to the list
-    ///
-    /// # Arguments
-    /// * `worlds` - The list of worlds, as a RwLock
-    /// * `new_worlds` - The list of new worlds to add
-    ///
-    /// # Returns
-    /// Ok if the worlds were added successfully
-    ///
-    /// # Errors
-    /// Returns an error if the worlds lock is poisoned
     pub fn add_worlds(
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
         new_worlds: Vec<WorldApiData>,
     ) -> Result<(), AppError> {
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
         for new_world in new_worlds {
             let world_id = new_world.world_id.clone();
             log::info!("Adding world: {}", world_id);
-            let existing_world = worlds_lock
-                .iter_mut()
-                .find(|w| w.api_data.world_id == world_id);
-            match existing_world {
+            match worlds_lock.get_mut(&world_id) {
                 Some(world) => {
                     log::info!("World already exists, updating world data: {}", world_id);
                     // Only update if new_world has a more recent last_update
@@ -768,38 +645,25 @@ impl FolderManager {
                     world.user_data.last_checked = chrono::Utc::now();
                 }
                 None => {
-                    worlds_lock.push(WorldModel::new(new_world));
+                    worlds_lock.insert(world_id, WorldModel::new(new_world));
                 }
             }
         }
-        FileService::write_worlds(&*worlds_lock)?;
+        FileService::write_worlds(&worlds_lock)?;
         Ok(())
     }
 
-    /// return a list of tags, sorted by the number of worlds in each tag
-    ///
-    /// # Arguments
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of tags
-    ///
-    /// # Errors
-    /// Returns an error if the worlds lock is poisoned
     #[must_use]
-    pub fn get_tags_by_count(worlds: &RwLock<Vec<WorldModel>>) -> Result<Vec<String>, AppError> {
+    pub fn get_tags_by_count(worlds: &RwLock<WorldStore>) -> Result<Vec<String>, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        // create a map which contains the tag and the number of worlds in that tag
         let mut tag_map: HashMap<String, usize> = HashMap::new();
-        for world in worlds_lock.iter() {
+        for world in worlds_lock.values() {
             for tag in &world.api_data.tags {
-                if tag.starts_with("author_tag_") {
-                    let stripped_tag = tag.strip_prefix("author_tag_").unwrap().to_string();
-                    *tag_map.entry(stripped_tag).or_insert(0) += 1;
+                if let Some(stripped) = tag.strip_prefix("author_tag_") {
+                    *tag_map.entry(stripped.to_string()).or_insert(0) += 1;
                 }
             }
         }
-        // sort the map by the number of worlds in each tag
         let mut tags: Vec<(String, usize)> = tag_map.into_iter().collect();
         tags.sort_by(|a, b| b.1.cmp(&a.1));
 
@@ -808,27 +672,15 @@ impl FolderManager {
         Ok(tags)
     }
 
-    /// return a list of authors, sorted by the number of worlds in each author
-    ///
-    /// /// # Arguments
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of author names
-    ///
-    /// # Errors
-    /// Returns an error if the worlds lock is poisoned
     #[must_use]
-    pub fn get_authors_by_count(worlds: &RwLock<Vec<WorldModel>>) -> Result<Vec<String>, AppError> {
+    pub fn get_authors_by_count(worlds: &RwLock<WorldStore>) -> Result<Vec<String>, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        // create a map which contains the author name and the number of worlds by that author
         let mut author_map: HashMap<String, usize> = HashMap::new();
-        for world in worlds_lock.iter() {
+        for world in worlds_lock.values() {
             *author_map
                 .entry(world.api_data.author_name.clone())
                 .or_insert(0) += 1;
         }
-        // sort the map by the number of worlds by each author
         let mut authors: Vec<(String, usize)> = author_map.into_iter().collect();
         authors.sort_by(|a, b| b.1.cmp(&a.1));
 
@@ -837,114 +689,53 @@ impl FolderManager {
         Ok(authors)
     }
 
-    /// Completely delete a world
-    /// This is done by removing the world from all folders, and deleting the world
-    ///
-    /// # Arguments
-    /// * `world_id` - The ID of the world to delete
-    /// * `folders` - The list of folders, as a RwLock
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// Ok if the world was deleted successfully
-    ///
-    /// # Errors
-    /// Returns an error if the world is not found
-    /// Returns an error if the worlds lock is poisoned
-    /// Returns an error if the folders lock is poisoned
     pub fn delete_world(
         world_id: String,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
+        // Lock order: folders -> worlds
+        let mut folders_lock = folders
+            .write()
+            .map_err(|_| ConcurrencyError::PoisonedLock)?;
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
+
         let world = worlds_lock
-            .iter()
-            .position(|w| w.api_data.world_id == world_id);
-        if world.is_none() {
-            return Err(EntityError::WorldNotFound(world_id).into());
-        }
-        let world_index = world.unwrap();
-        let world = worlds_lock.remove(world_index);
+            .remove(&world_id)
+            .ok_or_else(|| EntityError::WorldNotFound(world_id.clone()))?;
         info!("Deleting world: {}", world.api_data.world_id);
-        FileService::write_worlds(&*worlds_lock)?;
-        drop(worlds_lock);
+        FileService::write_worlds(&worlds_lock)?;
 
-        // First, collect the folder names that contain the world
-        let folders_to_update: Vec<String> = folders
-            .read()
-            .map_err(|_| ConcurrencyError::PoisonedLock)?
-            .iter()
-            .filter(|folder| folder.world_ids.contains(&world.api_data.world_id))
-            .map(|folder| folder.folder_name.clone())
-            .collect();
-
-        // Now, for each folder, remove the world from its world_ids
-        if !folders_to_update.is_empty() {
-            let mut folders_lock = folders
-                .write()
-                .map_err(|_| ConcurrencyError::PoisonedLock)?;
-            for folder_name in folders_to_update {
-                log::info!("Removing world from folder: {}", folder_name);
-                if let Some(folder) = folders_lock
-                    .iter_mut()
-                    .find(|f| f.folder_name == folder_name)
-                {
-                    if let Some(index) = folder.world_ids.iter().position(|id| id == &world_id) {
-                        folder.world_ids.remove(index);
-                    }
-                }
+        let mut modified_folders = false;
+        for folder in folders_lock.values_mut() {
+            let before = folder.world_ids.len();
+            folder.world_ids.retain(|id| id != &world_id);
+            if folder.world_ids.len() != before {
+                log::info!("Removing world from folder: {}", folder.folder_name);
+                modified_folders = true;
             }
-            FileService::write_folders(&*folders_lock)?;
+        }
+        if modified_folders {
+            FileService::write_folders(&folders_lock)?;
         }
         Ok(())
     }
 
-    /// Gets the folders for a world
-    /// This is done by checking the folders for the world_id
-    /// If the world is not found, return an error
-    ///
-    /// # Arguments
-    /// * `world_id` - The ID of the world to get folders for
-    /// * `worlds` - The list of worlds, as a RwLock
-    ///
-    /// # Returns
-    /// A vector of folder names that the world is in
-    /// # Errors
-    /// Returns an error if the world is not found
-    /// Returns an error if the worlds lock is poisoned
     #[must_use]
     pub fn get_folders_for_world(
         world_id: String,
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<Vec<String>, AppError> {
         let worlds_lock = worlds.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        let world = worlds_lock.iter().find(|w| w.api_data.world_id == world_id);
-        if world.is_none() {
-            return Err(EntityError::WorldNotFound(world_id).into());
-        }
-        let world = world.unwrap();
-        let folders = world.user_data.folders.clone();
-        Ok(folders)
+        let world = worlds_lock
+            .get(&world_id)
+            .ok_or_else(|| EntityError::WorldNotFound(world_id))?;
+        Ok(world.user_data.folders.clone())
     }
 
-    /// Set the share field of a folder
-    /// Set the given ID and expiry time for the share
-    /// If the folder does not exist, return an error
-    /// # Arguments
-    /// * `folder_name` - The name of the folder to set the share
-    /// * `folders` - The list of folders, as a RwLock
-    /// * `share_id` - The ID of the share to set
-    ///
-    /// # Returns
-    /// Ok if the share was set successfully
-    ///
-    /// # Errors
-    /// Returns an error if the folder is not found
-    /// Returns an error if the folders lock is poisoned
     pub fn set_folder_share(
         folder_name: String,
-        folders: &RwLock<Vec<FolderModel>>,
+        folders: &RwLock<FolderStore>,
         share_id: String,
         ts: String,
     ) -> Result<(), AppError> {
@@ -952,13 +743,9 @@ impl FolderManager {
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
 
-        let folder = match folders_lock
-            .iter_mut()
-            .find(|f| f.folder_name == folder_name)
-        {
-            Some(f) => f,
-            None => return Err(EntityError::FolderNotFound(folder_name).into()),
-        };
+        let folder = folders_lock
+            .get_mut(&folder_name)
+            .ok_or_else(|| EntityError::FolderNotFound(folder_name))?;
 
         let time = ts
             .parse::<chrono::DateTime<chrono::Utc>>()
@@ -966,44 +753,24 @@ impl FolderManager {
 
         folder.share = Some(crate::definitions::ShareInfo {
             id: share_id,
-            expiry_time: time + chrono::Duration::days(30), // Set expiry time to 30 days from now
+            expiry_time: time + chrono::Duration::days(30),
         });
 
-        FileService::write_folders(&*folders_lock)?;
+        FileService::write_folders(&folders_lock)?;
         Ok(())
     }
 
-    /// Get the share field of a folder.
-    /// If share is None, do nothing.
-    /// If share is Some, check if the id has already expired using the expiry_time field.
-    /// If it has expired, set share to None and persist the change.
-    /// If it has not , return the ID of the share.
-    ///
-    /// # Arguments
-    /// * `folder_name` - The name of the folder to update share
-    /// * `folders` - The list of folders, as a RwLock
-    ///
-    /// # Returns
-    /// Ok with the share ID if it is still valid, or None if it has expired
-    ///
-    /// # Errors
-    /// Returns an error if the folder is not found
-    /// Returns an error if the folders lock is poisoned
     pub fn update_folder_share(
         folder_name: String,
-        folders: &RwLock<Vec<FolderModel>>,
+        folders: &RwLock<FolderStore>,
     ) -> Result<Option<String>, AppError> {
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
 
-        let folder = match folders_lock
-            .iter_mut()
-            .find(|f| f.folder_name == folder_name)
-        {
-            Some(f) => f,
-            None => return Err(EntityError::FolderNotFound(folder_name).into()),
-        };
+        let folder = folders_lock
+            .get_mut(&folder_name)
+            .ok_or_else(|| EntityError::FolderNotFound(folder_name.clone()))?;
 
         if let Some(ref share_info) = folder.share {
             if share_info.expiry_time <= chrono::Utc::now() {
@@ -1012,7 +779,7 @@ impl FolderManager {
                     "Share ID for folder '{}' has expired, setting share to None",
                     folder_name
                 );
-                FileService::write_folders(&*folders_lock)?;
+                FileService::write_folders(&folders_lock)?;
                 Ok(None)
             } else {
                 Ok(Some(share_info.id.clone()))
@@ -1034,21 +801,21 @@ mod tests {
 
     static TEST_STATE: LazyLock<TestState> = LazyLock::new(|| TestState {
         preferences: RwLock::new(PreferenceModel::new()),
-        folders: RwLock::new(vec![]),
-        worlds: RwLock::new(vec![]),
+        folders: RwLock::new(FolderStore::new()),
+        worlds: RwLock::new(WorldStore::new()),
         auth: RwLock::new(AuthCookies::new()),
     });
 
     struct TestState {
         preferences: RwLock<PreferenceModel>,
-        folders: RwLock<Vec<FolderModel>>,
-        worlds: RwLock<Vec<WorldModel>>,
+        folders: RwLock<FolderStore>,
+        worlds: RwLock<WorldStore>,
         auth: RwLock<AuthCookies>,
     }
 
     fn add_test_world_to_state(
         world_id: String,
-        worlds: &RwLock<Vec<WorldModel>>,
+        worlds: &RwLock<WorldStore>,
     ) -> Result<(), AppError> {
         let world = WorldModel::new(WorldApiData {
             world_id: world_id.clone(),
@@ -1079,15 +846,15 @@ mod tests {
             platform: vec![Platform::StandaloneWindows],
         });
         let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
-        worlds_lock.push(world);
+        worlds_lock.insert(world_id, world);
         Ok(())
     }
 
     fn setup_test_state() -> TestState {
         TestState {
             preferences: RwLock::new(PreferenceModel::new()),
-            folders: RwLock::new(vec![]),
-            worlds: RwLock::new(vec![]),
+            folders: RwLock::new(FolderStore::new()),
+            worlds: RwLock::new(WorldStore::new()),
             auth: RwLock::new(AuthCookies::new()),
         }
     }

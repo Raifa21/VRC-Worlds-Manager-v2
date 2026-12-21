@@ -6,13 +6,14 @@ use tauri::State;
 use crate::{
     changelog::{fetch_and_parse_changelog, pick_changes_in_preferred_lang, LocalizedChanges},
     updater::update_handler::{UpdateChannel, UpdateHandler},
-    PREFERENCES,
+    AppState,
 };
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_changelog(
     update_handler: State<'_, Arc<Mutex<UpdateHandler>>>,
+    state: State<'_, AppState>,
 ) -> Result<Vec<LocalizedChanges>, String> {
     let mut handler = update_handler.lock().await;
     if !handler.is_initialized() {
@@ -45,7 +46,7 @@ pub async fn get_changelog(
     };
 
     let (preferred_language, skip_pre_releases) = {
-        let preferences_lock = PREFERENCES.get().read().map_err(|e| {
+        let preferences_lock = state.preferences.read().map_err(|e| {
             let err = format!("Failed to read preferences: {}", e);
             log::error!("{}", err);
             err

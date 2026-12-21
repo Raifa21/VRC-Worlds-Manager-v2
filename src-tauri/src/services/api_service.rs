@@ -6,7 +6,6 @@ use crate::services::api_service::world::WorldSearchParameters;
 use crate::services::file_service::FileService;
 use crate::services::FolderManager;
 use crate::InitState;
-use crate::INITSTATE;
 use reqwest::cookie::CookieStore;
 use reqwest::{cookie::Jar, Client, Url};
 use std::sync::{Arc, RwLock};
@@ -216,6 +215,7 @@ impl ApiService {
     pub async fn login_with_email_2fa(
         code: String,
         auth: &tokio::sync::RwLock<VRChatAPIClientAuthenticator>,
+        init: &tokio::sync::RwLock<InitState>,
     ) -> Result<(), String> {
         let mut auth_lock = auth.write().await;
         match auth_lock.login_with_email_2fa(&code).await {
@@ -224,7 +224,7 @@ impl ApiService {
                 FileService::write_auth(&cookies).map_err(|e| e.to_string())?;
                 log::info!("Username: {}, ID: {}", user.username, user.id);
                 auth_lock.update_user_info(user.username);
-                INITSTATE.get().write().await.user_id = user.id.clone();
+                init.write().await.user_id = user.id.clone();
 
                 // Save the cookie store to disk
                 let cookie_store = Self::initialize_with_cookies(cookies);
@@ -261,6 +261,7 @@ impl ApiService {
     /// Returns a string error message if the logout fails
     pub async fn logout(
         auth: &tokio::sync::RwLock<VRChatAPIClientAuthenticator>,
+        init: &tokio::sync::RwLock<InitState>,
     ) -> Result<(), String> {
         let authenticator = auth.read().await;
         let cookie_store = authenticator.get_cookies();
@@ -275,8 +276,8 @@ impl ApiService {
         // Clear cookies from disk
         FileService::write_auth(&AuthCookies::new()).map_err(|e| e.to_string())?;
 
-        // Reset INITSTATE
-        INITSTATE.get().write().await.user_id = String::new();
+        // Reset init state
+        init.write().await.user_id = String::new();
 
         // Reset authenticator
         drop(authenticator);
@@ -327,14 +328,14 @@ impl ApiService {
     pub async fn get_world_by_id(
         world_id: String,
         cookie_store: Arc<Jar>,
-        worlds: Vec<WorldModel>,
+        cached_world: Option<WorldModel>,
         user_id: String,
     ) -> Result<WorldApiData, String> {
         // First check if we have a cached version
-        if let Some(existing_world) = worlds.iter().find(|w| w.api_data.world_id == world_id) {
+        if let Some(existing_world) = cached_world {
             if !existing_world.user_data.needs_update() {
                 log::info!("World already exists in cache");
-                return Ok(existing_world.api_data.clone());
+                return Ok(existing_world.api_data);
             }
         }
 
