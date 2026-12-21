@@ -1,6 +1,6 @@
 import { commands, Platform, WorldDisplayData } from '@/lib/bindings';
 import { create } from 'zustand';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toRomaji } from 'wanakana';
 import { error, info } from '@tauri-apps/plugin-log';
 import { toast } from 'sonner';
@@ -27,6 +27,21 @@ export const PLATFORM_LABELS: Record<Platform, string> = {
   android: 'Quest',
   ios: 'iOS',
   unknownplatform: 'Unknown',
+};
+
+// Cached collator avoids re-instantiating locale collation tables on every comparison
+const baseCollator = new Intl.Collator(undefined, { sensitivity: 'base' });
+
+type IndexedWorld = {
+  world: WorldDisplayData;
+  nameLower: string;
+  authorLower: string;
+  nameRomaji: string;
+  authorRomaji: string;
+  tagsLower: Set<string>;
+  foldersLower: Set<string>;
+  publicationDateSlice: string;
+  lastUpdatedSlice: string;
 };
 
 interface FilterState {
@@ -157,6 +172,28 @@ export function getDefaultDirection(field: SortField): 'asc' | 'desc' {
   }
 }
 
+const arraysEqual = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+
+function fallbackSortWorlds(
+  worlds: WorldDisplayData[],
+  sortField: SortField,
+  sortDirection: 'asc' | 'desc',
+): WorldDisplayData[] {
+  const dirFactor = sortDirection === 'asc' ? 1 : -1;
+  return worlds.slice().sort((a, b) => {
+    const av = getSortValue(a, sortField);
+    const bv = getSortValue(b, sortField);
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    if (typeof av === 'number' && typeof bv === 'number') {
+      return (av - bv) * dirFactor;
+    }
+    return baseCollator.compare(String(av), String(bv)) * dirFactor;
+  });
+}
+
 // Hook to sync worlds and filters
 export function useWorldFilters(worlds: WorldDisplayData[]) {
   const {
@@ -202,10 +239,17 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
   const { t } = useLocalization();
   const [isFiltering, setIsFiltering] = useState(false);
   const lastProcessedWorldsRef = useRef<WorldDisplayData[] | null>(null);
-  const requestSeq = useRef(0);
+  const sortSeqRef = useRef(0);
+  const memoSeqRef = useRef(0);
   // Ensure we only attempt the backend tag fallback once per hook lifetime
   const tagsFallbackTriedRef = useRef(false);
   const sortPreferencesLoadedRef = useRef(false);
+
+  const [sortedState, setSortedState] = useState<{
+    source: WorldDisplayData[];
+    sorted: WorldDisplayData[];
+  }>({ source: [], sorted: [] });
+  const [memoIdSet, setMemoIdSet] = useState<Set<string> | null>(null);
 
   // Load sort preferences from backend on mount
   useEffect(() => {
@@ -231,317 +275,276 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     }
   }, []);
 
+  // 1. Sort ONCE when worlds / sortField / sortDirection change.
+  // Filtering preserves relative order, so typing or toggling filters never re-sorts over IPC.
   useEffect(() => {
     let cancelled = false;
-    const seq = ++requestSeq.current;
+    const seq = ++sortSeqRef.current;
 
-    const normalize = (s: string) => s.toLowerCase();
-    const searchLower = searchQuery.trim().toLowerCase();
-    const activeAuthor = authorFilter.trim().toLowerCase();
-    const activeTagsLower = tagFilters.map((t) => t.toLowerCase());
-    const activeExcludeTagsLower = excludeTagFilters.map((t) =>
-      t.toLowerCase(),
-    );
-    const activeFoldersLower = folderFilters.map((f) => f.toLowerCase());
-    const hasMemoFilter = memoTextFilter.trim().length > 0;
-
-    const rejectCounters = { text: 0, author: 0, tag: 0, folder: 0 };
-
-    function passesSyncFilters(world: WorldDisplayData): boolean {
-      // Text search (name / authorName + romaji variants)
-      const textOk =
-        !searchLower ||
-        normalize(world.name).includes(searchLower) ||
-        normalize(world.authorName).includes(searchLower) ||
-        normalize(toRomaji(world.name)).includes(searchLower) ||
-        normalize(toRomaji(world.authorName)).includes(searchLower);
-
-      if (!textOk) {
-        rejectCounters.text++;
-        return false;
-      }
-
-      if (activeAuthor && normalize(world.authorName) !== activeAuthor) {
-        rejectCounters.author++;
-        return false;
-      }
-
-      if (activeTagsLower.length > 0) {
-        if (!world.tags || world.tags.length === 0) {
-          rejectCounters.tag++;
-          return false;
-        }
-        const worldTagsLower = world.tags.map((wt) => wt.toLowerCase());
-        const allTagsFound = activeTagsLower.every((tag) => {
-          if (tag.startsWith('custom:')) {
-            return worldTagsLower.some((wTag) => wTag === tag);
-          }
-
-          const prefixed = `author_tag_${tag}`;
-          return worldTagsLower.some((wTag) => wTag === prefixed.toLowerCase());
-        });
-        if (!allTagsFound) {
-          rejectCounters.tag++;
-          return false;
-        }
-      }
-
-      if (activeExcludeTagsLower.length > 0 && world.tags?.length) {
-        const worldTagsLower = world.tags.map((wt) => wt.toLowerCase());
-        const hasExcludedTag = activeExcludeTagsLower.some((tag) => {
-          if (tag.startsWith('custom:')) {
-            return worldTagsLower.some((wTag) => wTag === tag);
-          }
-          const prefixed = `author_tag_${tag}`;
-          return worldTagsLower.some((wTag) => wTag === prefixed);
-        });
-        if (hasExcludedTag) {
-          rejectCounters.tag++;
-          return false;
-        }
-      }
-
-      if (platformFilters.length > 0) {
-        const matchesAllPlatforms = platformFilters.every((p) =>
-          world.platform.includes(p),
-        );
-        if (!matchesAllPlatforms) {
-          return false;
-        }
-      }
-
-      if (minCapacity !== null && world.capacity < minCapacity) {
-        return false;
-      }
-      if (maxCapacity !== null && world.capacity > maxCapacity) {
-        return false;
-      }
-
-      if (publicationDateFrom || publicationDateTo) {
-        const pubDate = world.publicationDate
-          ? world.publicationDate.slice(0, 10)
-          : '';
-        if (!pubDate) {
-          return false;
-        }
-        if (publicationDateFrom && pubDate < publicationDateFrom) {
-          return false;
-        }
-        if (publicationDateTo && pubDate > publicationDateTo) {
-          return false;
-        }
-      }
-
-      if (lastUpdatedFrom || lastUpdatedTo) {
-        const updatedDate = world.lastUpdated
-          ? world.lastUpdated.slice(0, 10)
-          : '';
-        if (!updatedDate) {
-          return false;
-        }
-        if (lastUpdatedFrom && updatedDate < lastUpdatedFrom) {
-          return false;
-        }
-        if (lastUpdatedTo && updatedDate > lastUpdatedTo) {
-          return false;
-        }
-      }
-
-      if (activeFoldersLower.length > 0) {
-        const worldFoldersLower = world.folders.map((f) => f.toLowerCase());
-        const allFoldersFound = activeFoldersLower.every((folder) =>
-          worldFoldersLower.some((wf) => wf === folder),
-        );
-        if (!allFoldersFound) {
-          rejectCounters.folder++;
-          return false;
-        }
-      }
-
-      return true;
+    if (worlds.length === 0) {
+      setSortedState({ source: worlds, sorted: [] });
+      setIsFiltering(false);
+      return;
     }
 
-    async function run() {
-      // Short-circuit empty input synchronously to avoid stale filteredWorlds and pointless IPC sorting
-      if (worlds.length === 0) {
-        const state = useWorldFiltersStore.getState();
-        if (state.filteredWorlds.length > 0) setFilteredWorlds([]);
-        if (state.availableAuthors.length > 0) setAvailableAuthors([]);
-        if (state.availableTags.length > 0) setAvailableTags([]);
-        lastProcessedWorldsRef.current = worlds;
-        setIsFiltering(false);
-        return;
-      }
+    setIsFiltering(true);
 
-      setIsFiltering(true);
-
-      // 1. Apply synchronous filters
-      const intermediate = worlds.filter(passesSyncFilters);
-      if (
-        authorFilter === '' &&
-        tagFilters.length === 0 &&
-        folderFilters.length === 0 &&
-        memoTextFilter === '' &&
-        searchQuery === ''
-      ) {
-      }
-
-      // 2. Memo text filtering (async)
-      let memoIdSet: Set<string> | null = null;
-      if (hasMemoFilter) {
-        try {
-          const result = await commands.searchMemoText(memoTextFilter);
-          if (result.status === 'ok') {
-            memoIdSet = new Set(result.data);
-          } else {
-            toast(t('general:error-title'), { description: result.error });
-          }
-        } catch (e) {
-          error(`Error searching memo text: ${e}`);
-          toast(t('general:error-title'), {
-            description: t('listview-page:error-search-memo-text'),
-          });
-        }
-      }
-
-      let finalList = intermediate.filter(
-        (w) => !memoIdSet || memoIdSet.has(w.worldId),
-      );
-      if (hasMemoFilter) {
-        info(
-          `[useWorldFilters] Memo filter applied memoIds=${memoIdSet ? memoIdSet.size : 0} afterMemo=${finalList.length}`,
-        );
-      }
-
-      // 3. Sorting (delegated to backend for consistency)
-      const fallbackSort = () => {
-        const dirFactor = sortDirection === 'asc' ? 1 : -1;
-        return finalList.slice().sort((a, b) => {
-          const av = getSortValue(a, sortField);
-          const bv = getSortValue(b, sortField);
-          if (av == null && bv == null) return 0;
-          if (av == null) return 1;
-          if (bv == null) return -1;
-          if (typeof av === 'number' && typeof bv === 'number') {
-            return (av - bv) * dirFactor;
-          }
-          return (
-            String(av).localeCompare(String(bv), undefined, {
-              sensitivity: 'base',
-            }) * dirFactor
-          );
-        });
-      };
-
-      let sortedList: WorldDisplayData[];
+    (async () => {
+      let nextSorted: WorldDisplayData[];
       try {
         const sortRes = await commands.sortWorldsDisplay(
-          finalList,
+          worlds,
           sortField,
           sortDirection,
         );
         if (sortRes.status === 'ok') {
-          sortedList = sortRes.data;
+          nextSorted = sortRes.data;
         } else {
           error(`[useWorldFilters] Backend sort failed: ${sortRes.error}`);
-          sortedList = fallbackSort();
+          nextSorted = fallbackSortWorlds(worlds, sortField, sortDirection);
         }
       } catch (e) {
         error(`[useWorldFilters] Exception during backend sort: ${e}`);
-        sortedList = fallbackSort();
+        nextSorted = fallbackSortWorlds(worlds, sortField, sortDirection);
       }
-      finalList = sortedList;
 
-      // 4. Facets (authors & tags) based on finalList
-      const authorsSet = new Set<string>();
-      const tagsSet = new Set<string>();
-      for (const w of finalList) {
-        authorsSet.add(w.authorName);
-        if (w.tags) {
-          for (const rawTag of w.tags) {
-            const lower = rawTag.toLowerCase();
-            if (lower.startsWith('author_tag_')) {
-              tagsSet.add(rawTag.substring('author_tag_'.length));
-            } else if (lower.startsWith('custom:')) {
-              tagsSet.add(rawTag);
-            }
+      if (!cancelled && seq === sortSeqRef.current) {
+        setSortedState({ source: worlds, sorted: nextSorted });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [worlds, sortField, sortDirection]);
+
+  // 2. Precompute lowercase, wanakana romaji, Set, and date slice indices ONCE per sorted list
+  const indexedWorlds = useMemo<IndexedWorld[]>(() => {
+    return sortedState.sorted.map((world) => ({
+      world,
+      nameLower: world.name.toLowerCase(),
+      authorLower: world.authorName.toLowerCase(),
+      nameRomaji: toRomaji(world.name).toLowerCase(),
+      authorRomaji: toRomaji(world.authorName).toLowerCase(),
+      tagsLower: new Set((world.tags ?? []).map((tag) => tag.toLowerCase())),
+      foldersLower: new Set(world.folders.map((f) => f.toLowerCase())),
+      publicationDateSlice: world.publicationDate
+        ? world.publicationDate.slice(0, 10)
+        : '',
+      lastUpdatedSlice: world.lastUpdated ? world.lastUpdated.slice(0, 10) : '',
+    }));
+  }, [sortedState.sorted]);
+
+  // 3. Debounced memo text search — ONLY runs when memoTextFilter changes
+  useEffect(() => {
+    const trimmed = memoTextFilter.trim();
+    if (!trimmed) {
+      setMemoIdSet(null);
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++memoSeqRef.current;
+    const timer = setTimeout(async () => {
+      try {
+        const result = await commands.searchMemoText(trimmed);
+        if (cancelled || seq !== memoSeqRef.current) return;
+        if (result.status === 'ok') {
+          setMemoIdSet(new Set(result.data));
+        } else {
+          toast(t('general:error-title'), { description: result.error });
+        }
+      } catch (e) {
+        if (cancelled || seq !== memoSeqRef.current) return;
+        error(`Error searching memo text: ${e}`);
+        toast(t('general:error-title'), {
+          description: t('listview-page:error-search-memo-text'),
+        });
+      }
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [memoTextFilter, t]);
+
+  // 4. Synchronous O(N) filter + facet computation using precomputed indices
+  useEffect(() => {
+    // Wait until sortedState matches the current worlds array so stale folder cards aren't committed
+    if (sortedState.source !== worlds) {
+      return;
+    }
+
+    let cancelled = false;
+    const searchLower = searchQuery.trim().toLowerCase();
+    const activeAuthor = authorFilter.trim().toLowerCase();
+    const activeTagsRequired = tagFilters.map((tag) => {
+      const lower = tag.toLowerCase();
+      return lower.startsWith('custom:') ? lower : `author_tag_${lower}`;
+    });
+    const activeTagsExcluded = excludeTagFilters.map((tag) => {
+      const lower = tag.toLowerCase();
+      return lower.startsWith('custom:') ? lower : `author_tag_${lower}`;
+    });
+    const activeFoldersLower = folderFilters.map((f) => f.toLowerCase());
+
+    const finalList: WorldDisplayData[] = [];
+    const authorsSet = new Set<string>();
+    const tagsSet = new Set<string>();
+
+    for (const item of indexedWorlds) {
+      if (
+        searchLower &&
+        !item.nameLower.includes(searchLower) &&
+        !item.authorLower.includes(searchLower) &&
+        !item.nameRomaji.includes(searchLower) &&
+        !item.authorRomaji.includes(searchLower)
+      ) {
+        continue;
+      }
+
+      if (activeAuthor && item.authorLower !== activeAuthor) {
+        continue;
+      }
+
+      if (
+        activeTagsRequired.length > 0 &&
+        !activeTagsRequired.every((tag) => item.tagsLower.has(tag))
+      ) {
+        continue;
+      }
+
+      if (
+        activeTagsExcluded.length > 0 &&
+        activeTagsExcluded.some((tag) => item.tagsLower.has(tag))
+      ) {
+        continue;
+      }
+
+      if (
+        platformFilters.length > 0 &&
+        !platformFilters.every((p) => item.world.platform.includes(p))
+      ) {
+        continue;
+      }
+
+      if (minCapacity !== null && item.world.capacity < minCapacity) {
+        continue;
+      }
+      if (maxCapacity !== null && item.world.capacity > maxCapacity) {
+        continue;
+      }
+
+      if (publicationDateFrom || publicationDateTo) {
+        const pubDate = item.publicationDateSlice;
+        if (!pubDate) {
+          continue;
+        }
+        if (publicationDateFrom && pubDate < publicationDateFrom) {
+          continue;
+        }
+        if (publicationDateTo && pubDate > publicationDateTo) {
+          continue;
+        }
+      }
+
+      if (lastUpdatedFrom || lastUpdatedTo) {
+        const updatedDate = item.lastUpdatedSlice;
+        if (!updatedDate) {
+          continue;
+        }
+        if (lastUpdatedFrom && updatedDate < lastUpdatedFrom) {
+          continue;
+        }
+        if (lastUpdatedTo && updatedDate > lastUpdatedTo) {
+          continue;
+        }
+      }
+
+      if (
+        activeFoldersLower.length > 0 &&
+        !activeFoldersLower.every((f) => item.foldersLower.has(f))
+      ) {
+        continue;
+      }
+
+      if (memoIdSet && !memoIdSet.has(item.world.worldId)) {
+        continue;
+      }
+
+      finalList.push(item.world);
+      authorsSet.add(item.world.authorName);
+      if (item.world.tags) {
+        for (const rawTag of item.world.tags) {
+          const lower = rawTag.toLowerCase();
+          if (lower.startsWith('author_tag_')) {
+            tagsSet.add(rawTag.substring('author_tag_'.length));
+          } else if (lower.startsWith('custom:')) {
+            tagsSet.add(rawTag);
           }
         }
-      }
-      const authorsArr = Array.from(authorsSet).sort((a, b) =>
-        a.localeCompare(b, undefined, { sensitivity: 'base' }),
-      );
-      let tagsArr = Array.from(tagsSet).sort((a, b) =>
-        a.localeCompare(b, undefined, { sensitivity: 'base' }),
-      );
-      if (tagsArr.length === 0 && finalList.length > 0) {
-        if (!tagsFallbackTriedRef.current) {
-          tagsFallbackTriedRef.current = true;
-          try {
-            const fallbackRes = await commands.getTagsByCount();
-            if (fallbackRes.status === 'ok') {
-              const fallbackTags = fallbackRes.data.map((raw) =>
-                raw.toLowerCase().startsWith('author_tag_')
-                  ? raw.substring('author_tag_'.length)
-                  : raw,
-              );
-              if (fallbackTags.length > 0) {
-                const merged = new Set<string>([...fallbackTags]);
-                tagsArr = Array.from(merged).sort((a, b) =>
-                  a.localeCompare(b, undefined, { sensitivity: 'base' }),
-                );
-              } else {
-                info('[useWorldFilters] Fallback returned empty tag list');
-              }
-            } else {
-              error(
-                `[useWorldFilters] Fallback getTagsByCount error=${fallbackRes.error}`,
-              );
-            }
-          } catch (e) {
-            error(
-              `[useWorldFilters] Exception in fallback getTagsByCount: ${e}`,
-            );
-          }
-        }
-      }
-      // info(
-      //   `[useWorldFilters] Facet final authors=${authorsArr.length} tags=${tagsArr.length}`,
-      // );
-
-      // 5. Commit if still latest & not cancelled (avoid redundant updates)
-      if (!cancelled && seq === requestSeq.current) {
-        const state = useWorldFiltersStore.getState();
-        const arraysEqual = (a: any[], b: any[]) =>
-          a.length === b.length && a.every((v, i) => v === b[i]);
-        if (
-          !arraysEqual(
-            finalList.map((w) => w.worldId),
-            state.filteredWorlds.map((w) => w.worldId),
-          )
-        ) {
-          info(
-            `[useWorldFilters] Updating filteredWorlds newLength=${finalList.length}`,
-          );
-          setFilteredWorlds(finalList);
-        }
-        if (!arraysEqual(authorsArr, state.availableAuthors)) {
-          setAvailableAuthors(authorsArr);
-        }
-        if (!arraysEqual(tagsArr, state.availableTags)) {
-          setAvailableTags(tagsArr);
-        }
-        lastProcessedWorldsRef.current = worlds;
-        setIsFiltering(false);
       }
     }
 
-    run();
+    const authorsArr = Array.from(authorsSet).sort(baseCollator.compare);
+    const tagsArr = Array.from(tagsSet).sort(baseCollator.compare);
+
+    const state = useWorldFiltersStore.getState();
+    if (
+      !arraysEqual(
+        finalList.map((w) => w.worldId),
+        state.filteredWorlds.map((w) => w.worldId),
+      )
+    ) {
+      setFilteredWorlds(finalList);
+    }
+    if (!arraysEqual(authorsArr, state.availableAuthors)) {
+      setAvailableAuthors(authorsArr);
+    }
+    if (!arraysEqual(tagsArr, state.availableTags)) {
+      setAvailableTags(tagsArr);
+    }
+
+    lastProcessedWorldsRef.current = sortedState.source;
+    setIsFiltering(false);
+
+    if (
+      tagsArr.length === 0 &&
+      finalList.length > 0 &&
+      !tagsFallbackTriedRef.current
+    ) {
+      tagsFallbackTriedRef.current = true;
+      commands
+        .getTagsByCount()
+        .then((fallbackRes) => {
+          if (cancelled) return;
+          if (fallbackRes.status === 'ok') {
+            const fallbackTags = fallbackRes.data.map((raw) =>
+              raw.toLowerCase().startsWith('author_tag_')
+                ? raw.substring('author_tag_'.length)
+                : raw,
+            );
+            if (fallbackTags.length > 0) {
+              const merged = Array.from(new Set(fallbackTags)).sort(
+                baseCollator.compare,
+              );
+              setAvailableTags(merged);
+            }
+          }
+        })
+        .catch((e) => {
+          error(`[useWorldFilters] Exception in fallback getTagsByCount: ${e}`);
+        });
+    }
+
     return () => {
       cancelled = true;
     };
   }, [
     worlds,
+    sortedState.source,
+    indexedWorlds,
     searchQuery,
     authorFilter,
     tagFilters,
@@ -554,13 +557,10 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     publicationDateTo,
     lastUpdatedFrom,
     lastUpdatedTo,
-    memoTextFilter,
-    sortField,
-    sortDirection,
+    memoIdSet,
     setFilteredWorlds,
     setAvailableAuthors,
     setAvailableTags,
-    t,
   ]);
 
   return {
