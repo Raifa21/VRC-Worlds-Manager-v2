@@ -172,6 +172,7 @@ export default function SettingsPage() {
                 folders: [],
                 tags: [],
                 capacity: 16,
+                publicationDate: '2024-06-01',
               }}
             />
           </Card>

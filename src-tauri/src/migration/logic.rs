@@ -2,6 +2,7 @@ use crate::definitions::{FolderModel, Platform, WorldApiData, WorldModel, WorldU
 use crate::migration::{PreviousFolderCollection, PreviousMetadata, PreviousWorldModel};
 use crate::services::EncryptionService;
 use crate::services::FileService;
+use crate::{FolderStore, WorldStore};
 use chrono::{DateTime, Duration, Utc};
 use directories::BaseDirs;
 use std::collections::{HashMap, HashSet};
@@ -222,6 +223,7 @@ impl MigrationService {
                 memo: old_world.user_memo.clone().unwrap_or_default(),
                 folders: Vec::new(),
                 hidden,
+                custom_tags: vec![],
             },
         }
     }
@@ -272,8 +274,8 @@ impl MigrationService {
     pub async fn migrate_old_data(
         path_to_worlds: String,
         path_to_folders: String,
-        worlds: &RwLock<Vec<WorldModel>>,
-        folders: &RwLock<Vec<FolderModel>>,
+        worlds: &RwLock<WorldStore>,
+        folders: &RwLock<FolderStore>,
     ) -> Result<(), String> {
         let (worlds_content, folders_content) =
             Self::read_data_files(&path_to_worlds, &path_to_folders).await?;
@@ -350,27 +352,31 @@ impl MigrationService {
             }
         }
 
-        // Always overwrite both worlds and folders
-        {
-            let mut worlds_lock = worlds.write().map_err(|e| {
-                log::error!("Failed to acquire write lock for worlds: {}", e);
-                "Failed to acquire write lock for worlds".to_string()
-            })?;
-            worlds_lock.clear();
-            log::info!("Cleared existing worlds data");
-            worlds_lock.extend(new_worlds);
-            FileService::write_worlds(&*worlds_lock).map_err(|e| e.to_string())?;
-            log::info!("Retrieved {} worlds", worlds_lock.len());
-        }
+        // Always overwrite both worlds and folders (lock order: folders -> worlds)
         {
             let mut folders_lock = folders.write().map_err(|e| {
                 log::error!("Failed to acquire write lock for folders: {}", e);
                 "Failed to acquire write lock for folders".to_string()
             })?;
+            let mut worlds_lock = worlds.write().map_err(|e| {
+                log::error!("Failed to acquire write lock for worlds: {}", e);
+                "Failed to acquire write lock for worlds".to_string()
+            })?;
+
+            worlds_lock.clear();
+            log::info!("Cleared existing worlds data");
+            for world in new_worlds {
+                worlds_lock.insert(world.api_data.world_id.clone(), world);
+            }
+            FileService::write_worlds(&worlds_lock).map_err(|e| e.to_string())?;
+            log::info!("Retrieved {} worlds", worlds_lock.len());
+
             folders_lock.clear();
             log::info!("Cleared existing folders data");
-            folders_lock.extend(new_folders);
-            FileService::write_folders(&*folders_lock).map_err(|e| e.to_string())?;
+            for folder in new_folders {
+                folders_lock.insert(folder.folder_name.clone(), folder);
+            }
+            FileService::write_folders(&folders_lock).map_err(|e| e.to_string())?;
             log::info!("Retrieved {} folders", folders_lock.len());
         }
 

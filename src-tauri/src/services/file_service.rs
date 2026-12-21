@@ -2,12 +2,13 @@ use crate::definitions::AuthCookies;
 use crate::definitions::{FolderModel, PreferenceModel, WorldModel};
 use crate::errors::FileError;
 use crate::services::EncryptionService;
+use crate::{FolderStore, WorldStore};
 use directories::BaseDirs;
 use log::debug;
 use serde_json;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -73,6 +74,18 @@ impl FileService {
         PathBuf::from(os_string)
     }
 
+    /// Checks if raw bytes are empty or consist solely of null bytes (corrupted)
+    fn is_bytes_corrupted_with_null_bytes(bytes: &[u8]) -> bool {
+        const CHECK_BYTES_LIMIT: usize = 1024;
+
+        if bytes.is_empty() {
+            return true;
+        }
+
+        let check_len = bytes.len().min(CHECK_BYTES_LIMIT);
+        bytes[..check_len].iter().all(|&b| b == 0)
+    }
+
     /// Checks if file content contains only null bytes (corrupted)
     ///
     /// # Arguments
@@ -81,14 +94,7 @@ impl FileService {
     /// # Returns
     /// Returns true if the file is empty or contains only null bytes
     fn is_file_corrupted_with_null_bytes(data: &str) -> bool {
-        const CHECK_BYTES_LIMIT: usize = 1024;
-
-        if data.is_empty() {
-            return true;
-        }
-
-        let check_len = data.len().min(CHECK_BYTES_LIMIT);
-        data.as_bytes()[..check_len].iter().all(|&b| b == 0)
+        Self::is_bytes_corrupted_with_null_bytes(data.as_bytes())
     }
 
     /// Restores a backup file to the primary location
@@ -122,12 +128,33 @@ impl FileService {
     /// # Errors
     /// Returns a FileError if the data could not be written
     fn atomic_write(path: &PathBuf, data: &str) -> Result<(), FileError> {
-        // If the file exists, create a backup first
-        if path.exists() {
-            let backup_path = Self::get_backup_path(path);
-            if let Err(e) = fs::copy(path, &backup_path) {
-                log::warn!("Failed to create backup at {:?}: {}", backup_path, e);
-                // Continue anyway - we still want to write the new data
+        // If the file exists and isn't corrupted, create a backup before overwriting.
+        // Only inspect up to the first 1024 bytes to avoid reading large files into memory.
+        match fs::File::open(path) {
+            Ok(mut file) => {
+                let mut sample = [0u8; 1024];
+                let bytes_read = file.read(&mut sample).map_err(|e| {
+                    log::error!("Failed to inspect {:?} before backup: {}", path, e);
+                    FileError::FileWriteError
+                })?;
+
+                if !Self::is_bytes_corrupted_with_null_bytes(&sample[..bytes_read]) {
+                    let backup_path = Self::get_backup_path(path);
+                    if let Err(e) = fs::copy(path, &backup_path) {
+                        log::error!("Failed to create backup at {:?}: {}", backup_path, e);
+                        return Err(FileError::FileWriteError);
+                    }
+                } else {
+                    log::warn!(
+                        "Skipping backup of {:?} because existing file is empty or null-corrupted",
+                        path
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                log::error!("Failed to open {:?} before backup: {}", path, e);
+                return Err(FileError::FileWriteError);
             }
         }
 
@@ -188,10 +215,20 @@ impl FileService {
             .and_then(|data| {
                 // Check if the file is corrupted (empty or contains only null bytes)
                 if Self::is_file_corrupted_with_null_bytes(&data) {
-                    log::warn!("File {:?} is empty or contains only null bytes, attempting backup recovery", path);
-                    Err(FileError::InvalidFile)
+                    log::error!("File {:?} is empty or contains only null bytes, attempting backup recovery", path);
+                    Err(FileError::InvalidFile {
+                        line: None,
+                        column: None,
+                        file_name: Some(path.to_string_lossy().to_string()),
+                        error_message: "File is empty or contains only null bytes".into(),
+                    })
                 } else {
-                    serde_json::from_str(&data).map_err(|_| FileError::InvalidFile)
+                    serde_json::from_str(&data).map_err(|e| FileError::InvalidFile {
+                        line: Some(e.line()),
+                        column: Some(e.column()),
+                        file_name: Some(path.to_string_lossy().to_string()),
+                        error_message: e.to_string(),
+                    })
                 }
             });
 
@@ -207,7 +244,12 @@ impl FileService {
                     })
                     .and_then(|data| {
                         let parsed =
-                            serde_json::from_str(&data).map_err(|_| FileError::InvalidFile)?;
+                            serde_json::from_str(&data).map_err(|e| FileError::InvalidFile {
+                                line: Some(e.line()),
+                                column: Some(e.column()),
+                                file_name: Some(backup_path.to_string_lossy().to_string()),
+                                error_message: e.to_string(),
+                            })?;
                         // Restore the backup to the primary file
                         Self::restore_backup_to_primary(&backup_path, path);
                         Ok(parsed)
@@ -242,7 +284,12 @@ impl FileService {
                         Self::restore_backup_to_primary(&backup_path, path);
                         backup_content
                     } else {
-                        return Err(FileError::InvalidFile);
+                        return Err(FileError::InvalidFile {
+                            line: None,
+                            column: None,
+                            file_name: Some(path.to_string_lossy().to_string()),
+                            error_message: "File is empty or contains only null bytes".into(),
+                        });
                     }
                 } else {
                     c
@@ -277,7 +324,12 @@ impl FileService {
                         cookies.auth_token =
                             Some(EncryptionService::decrypt_aes(auth).map_err(|e| {
                                 log::error!("Failed to decrypt auth token: {}", e);
-                                FileError::InvalidFile
+                                FileError::InvalidFile {
+                                    line: None,
+                                    column: None,
+                                    file_name: Some(path.to_string_lossy().to_string()),
+                                    error_message: e.to_string(),
+                                }
                             })?);
                     }
                 } else {
@@ -288,7 +340,12 @@ impl FileService {
                         cookies.two_factor_auth =
                             Some(EncryptionService::decrypt_aes(tfa).map_err(|e| {
                                 log::error!("Failed to decrypt two-factor auth token: {}", e);
-                                FileError::InvalidFile
+                                FileError::InvalidFile {
+                                    line: None,
+                                    column: None,
+                                    file_name: Some(path.to_string_lossy().to_string()),
+                                    error_message: e.to_string(),
+                                }
                             })?);
                     }
                 } else {
@@ -296,7 +353,12 @@ impl FileService {
                 }
                 Ok(cookies)
             }
-            Err(_) => Err(FileError::InvalidFile),
+            Err(e) => Err(FileError::InvalidFile {
+                line: Some(e.line()),
+                column: Some(e.column()),
+                file_name: Some(path.to_string_lossy().to_string()),
+                error_message: e.to_string(),
+            }),
         }
     }
 
@@ -309,36 +371,43 @@ impl FileService {
     /// # Errors
     /// Returns a FileError if any file is not found, cannot be decrypted, or is invalid
     #[must_use]
-    pub fn load_data() -> Result<
-        (
-            PreferenceModel,
-            Vec<FolderModel>,
-            Vec<WorldModel>,
-            AuthCookies,
-        ),
-        FileError,
-    > {
+    pub fn load_data() -> Result<(PreferenceModel, FolderStore, WorldStore, AuthCookies), FileError>
+    {
         let (config_path, folders_path, worlds_path, cookies_path) = Self::get_paths();
 
         log::info!("Reading files");
         let preferences = Self::read_file(&config_path)?;
-        let folders: Vec<FolderModel> = Self::read_file(&folders_path)?;
-        let mut worlds: Vec<WorldModel> = Self::read_file(&worlds_path)?;
+        let folders_vec: Vec<FolderModel> = Self::read_file(&folders_path)?;
+        let worlds_vec: Vec<WorldModel> = Self::read_file(&worlds_path)?;
         let cookies = Self::read_auth_file(&cookies_path)?;
 
-        // populate per-world folder list
-        for world in worlds.iter_mut() {
-            world.user_data.folders = folders
-                .iter()
-                .filter(|folder| folder.world_ids.contains(&world.api_data.world_id))
-                .map(|folder| folder.folder_name.clone())
-                .collect();
+        let folders: FolderStore = folders_vec
+            .into_iter()
+            .map(|f| (f.folder_name.clone(), f))
+            .collect();
+        let mut worlds: WorldStore = worlds_vec
+            .into_iter()
+            .map(|w| (w.api_data.world_id.clone(), w))
+            .collect();
+
+        // populate per-world folder list in O(total folder memberships) instead of O(W * F * M)
+        for world in worlds.values_mut() {
+            world.user_data.folders.clear();
+        }
+        for folder in folders.values() {
+            for world_id in &folder.world_ids {
+                if let Some(world) = worlds.get_mut(world_id) {
+                    if !world.user_data.folders.contains(&folder.folder_name) {
+                        world.user_data.folders.push(folder.folder_name.clone());
+                    }
+                }
+            }
         }
 
         // Backwards-compat: dedupe any duplicate platform entries in worlds.json
         {
             use std::collections::HashSet;
-            for world in worlds.iter_mut() {
+            for world in worlds.values_mut() {
                 let mut seen = HashSet::new();
                 world
                     .api_data
@@ -368,7 +437,13 @@ impl FileService {
     pub fn write_preferences(preferences: &PreferenceModel) -> Result<(), FileError> {
         let (config_path, _, _, _) = Self::get_paths();
 
-        let data = serde_json::to_string_pretty(preferences).map_err(|_| FileError::InvalidFile)?;
+        let data =
+            serde_json::to_string_pretty(preferences).map_err(|e| FileError::InvalidFile {
+                line: None,
+                column: None,
+                file_name: Some(config_path.to_string_lossy().to_string()),
+                error_message: e.to_string(),
+            })?;
         Self::atomic_write(&config_path, &data)
     }
 
@@ -383,9 +458,16 @@ impl FileService {
     ///
     /// # Errors
     /// Returns a FileError if the data could not be written    
-    pub fn write_folders(folders: &Vec<FolderModel>) -> Result<(), FileError> {
+    pub fn write_folders(folders: &FolderStore) -> Result<(), FileError> {
         let (_, folders_path, _, _) = Self::get_paths();
-        let data = serde_json::to_string_pretty(folders).map_err(|_| FileError::InvalidFile)?;
+        let folders_vec: Vec<&FolderModel> = folders.values().collect();
+        let data =
+            serde_json::to_string_pretty(&folders_vec).map_err(|e| FileError::InvalidFile {
+                line: None,
+                column: None,
+                file_name: Some(folders_path.to_string_lossy().to_string()),
+                error_message: e.to_string(),
+            })?;
         Self::atomic_write(&folders_path, &data)
     }
 
@@ -400,10 +482,16 @@ impl FileService {
     ///
     /// # Errors
     /// Returns a FileError if the data could not be written
-    pub fn write_worlds(worlds: &Vec<WorldModel>) -> Result<(), FileError> {
+    pub fn write_worlds(worlds: &WorldStore) -> Result<(), FileError> {
         let (_, _, worlds_path, _) = Self::get_paths();
-
-        let data = serde_json::to_string_pretty(&worlds).map_err(|_| FileError::InvalidFile)?;
+        let worlds_vec: Vec<&WorldModel> = worlds.values().collect();
+        let data =
+            serde_json::to_string_pretty(&worlds_vec).map_err(|e| FileError::InvalidFile {
+                line: None,
+                column: None,
+                file_name: Some(worlds_path.to_string_lossy().to_string()),
+                error_message: e.to_string(),
+            })?;
         Self::atomic_write(&worlds_path, &data)
     }
 
@@ -443,8 +531,14 @@ impl FileService {
         }
         encrypted_cookies.version = 1;
 
-        let data =
-            serde_json::to_string_pretty(&encrypted_cookies).map_err(|_| FileError::InvalidFile)?;
+        let data = serde_json::to_string_pretty(&encrypted_cookies).map_err(|e| {
+            FileError::InvalidFile {
+                line: None,
+                column: None,
+                file_name: Some(auth_path.to_string_lossy().to_string()),
+                error_message: e.to_string(),
+            }
+        })?;
         Self::atomic_write(&auth_path, &data)
     }
 

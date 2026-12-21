@@ -16,6 +16,8 @@ pub enum Platform {
     Android,
     #[serde(rename = "ios")]
     IOS,
+    #[serde(rename = "unknownplatform")]
+    UnknownPlatform,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorldApiData {
@@ -77,6 +79,8 @@ pub struct WorldUserData {
     #[serde(skip)]
     pub folders: Vec<String>,
     pub hidden: bool,
+    #[serde(rename = "customTags", default)]
+    pub custom_tags: Vec<String>,
 }
 
 impl WorldUserData {
@@ -105,11 +109,20 @@ impl WorldModel {
                 memo: "".to_string(),
                 folders: vec![],
                 hidden: false,
+                custom_tags: vec![],
             },
         }
     }
 
     pub fn to_display_data(&self) -> WorldDisplayData {
+        let mut merged_tags = self.api_data.tags.clone();
+
+        for tag in &self.user_data.custom_tags {
+            if !merged_tags.contains(tag) {
+                merged_tags.push(tag.clone());
+            }
+        }
+
         WorldDisplayData {
             world_id: self.api_data.world_id.clone(),
             name: self.api_data.world_name.clone(),
@@ -124,9 +137,25 @@ impl WorldModel {
                 .to_rfc3339_opts(SecondsFormat::Millis, true),
             platform: self.api_data.platform.clone(),
             folders: self.user_data.folders.clone(),
-            tags: self.api_data.tags.clone(),
+            tags: merged_tags,
             capacity: self.api_data.capacity,
+            publication_date: self
+                .api_data
+                .publication_date
+                .map(|dt| dt.format("%Y-%m-%d").to_string()),
         }
+    }
+
+    pub fn to_world_details(&self) -> WorldDetails {
+        let mut details = self.api_data.to_world_details();
+
+        for tag in &self.user_data.custom_tags {
+            if !details.tags.contains(tag) {
+                details.tags.push(tag.clone());
+            }
+        }
+
+        details
     }
 }
 
@@ -149,6 +178,8 @@ pub struct WorldDisplayData {
     pub folders: Vec<String>,
     pub tags: Vec<String>,
     pub capacity: i32,
+    #[serde(rename = "publicationDate", default)]
+    pub publication_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]

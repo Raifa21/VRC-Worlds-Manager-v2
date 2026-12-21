@@ -86,7 +86,7 @@ export function WorldFolderPage(props: WorldFolderPageProps) {
         <div>
           <SearchBar currentFolder={folderId} />
           <div className="flex-1">
-            {isLoading && worlds.length === 0 ? (
+            {isLoading ? (
               <WorldGridSkeleton />
             ) : filteredWorlds.length === 0 ? (
               <div className="p-8 text-center text-muted-foreground">

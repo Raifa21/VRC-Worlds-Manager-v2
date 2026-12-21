@@ -147,15 +147,21 @@ export const useWorldsStore = create<WorldsStoreState>((set, get) => ({
   },
 }));
 
+const EMPTY_WORLDS: WorldDisplayData[] = [];
+
 // Public hook API compatible with previous callers
 export function useWorlds(folder: FolderType) {
   const { t } = useLocalization();
   const key = folderKey(folder);
-  const store = useWorldsStore();
-  const entry = store.byKey[key] ?? { worlds: [], isLoading: false };
+  // Subscribe only to this folder's slice so unrelated folder updates don't re-render this hook
+  const entry = useWorldsStore((s) => s.byKey[key]);
+  const load = useWorldsStore((s) => s.load);
+  const addWorldToFolder = useWorldsStore((s) => s.addWorldToFolder);
+  const getAllWorlds = useWorldsStore((s) => s.getAllWorlds);
+  const getFavoriteWorlds = useWorldsStore((s) => s.getFavoriteWorlds);
 
   useEffect(() => {
-    store.load(folder).catch((e) => {
+    load(folder).catch((e) => {
       error(`[useWorlds] load failed: ${String(e)}`);
       toast.error(t('general:error-title'), {
         description: t('listview-page:error-fetch-worlds'),
@@ -163,10 +169,10 @@ export function useWorlds(folder: FolderType) {
     });
   }, [key]);
 
-  const refresh = () => store.load(folder, { force: true });
+  const refresh = () => load(folder, { force: true });
   const addWorld = async (worldId: string) => {
     try {
-      await store.addWorldToFolder(folder, worldId);
+      await addWorldToFolder(folder, worldId);
       // For special folders, refresh to get the updated data from backend
       if (!isUserFolder(folder)) {
         await refresh();
@@ -183,10 +189,10 @@ export function useWorlds(folder: FolderType) {
   };
 
   return {
-    worlds: entry.worlds,
-    isLoading: entry.isLoading,
-    getAllWorlds: store.getAllWorlds,
-    getFavoriteWorlds: store.getFavoriteWorlds,
+    worlds: entry?.worlds ?? EMPTY_WORLDS,
+    isLoading: entry?.isLoading ?? false,
+    getAllWorlds,
+    getFavoriteWorlds,
     addWorld,
     refresh,
   };

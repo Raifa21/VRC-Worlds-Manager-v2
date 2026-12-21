@@ -1,16 +1,17 @@
 use crate::backup;
 use crate::migration;
 use crate::services;
-use crate::{FOLDERS, PREFERENCES, WORLDS};
+use crate::AppState;
 use directories::BaseDirs;
+use tauri::State;
 
 /// Checks if the app is being run for the first time
 /// As this is called every time / is loaded from the frontend, cache result in the state
 #[tauri::command]
 #[specta::specta]
-pub async fn require_initial_setup() -> bool {
+pub fn require_initial_setup(state: State<'_, AppState>) -> bool {
     //check if the result is already cached
-    let mut preferences_lock = PREFERENCES.get().write();
+    let mut preferences_lock = state.preferences.write();
     let preference = preferences_lock.as_mut().unwrap();
     if !preference.first_time {
         log::info!("Not first time, cached result");
@@ -38,9 +39,8 @@ pub async fn require_initial_setup() -> bool {
 /// Returns a tuple containing a boolean indicating if the files have been loaded, and an error message
 #[tauri::command]
 #[specta::specta]
-pub async fn check_files_loaded() -> Result<bool, String> {
-    let init_state_lock = crate::INITSTATE.get().read();
-    let init_state = init_state_lock.await;
+pub async fn check_files_loaded(state: State<'_, AppState>) -> Result<bool, String> {
+    let init_state = state.init_state.read().await;
     match init_state.success {
         true => Ok(true),
         false => Err(init_state.message.clone()),

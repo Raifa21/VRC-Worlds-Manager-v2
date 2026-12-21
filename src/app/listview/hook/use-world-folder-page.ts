@@ -47,7 +47,7 @@ export const useWorldFolderPage = (
   const { checkForUpdate } = useContext(UpdateDialogContext);
   const { refresh: refreshFolders } = useFolders();
   const { worlds, refresh, isLoading } = useWorlds(folderId);
-  const { filteredWorlds } = useWorldFilters(worlds);
+  const { filteredWorlds, isFiltering } = useWorldFilters(worlds);
   const setPopup = usePopupStore((s) => s.setPopup);
   const {
     getSelectedWorlds,
@@ -131,7 +131,7 @@ export const useWorldFolderPage = (
     gridScrollRef,
     worlds,
     filteredWorlds,
-    isLoading,
+    isLoading: isLoading || isFiltering,
     selectedWorlds,
     visibleSelectedWorlds,
     allSelected,

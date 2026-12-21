@@ -8,15 +8,13 @@ use crate::definitions::WorldDisplayData;
 use crate::services::api_service::InstanceInfo;
 use crate::services::FolderManager;
 use crate::ApiService;
-use crate::AUTHENTICATOR;
-use crate::INITSTATE;
-use crate::WORLDS;
+use crate::AppState;
 
 #[tauri::command]
 #[specta::specta]
-pub async fn try_login() -> Result<(), String> {
+pub async fn try_login(state: State<'_, AppState>) -> Result<(), String> {
     log::info!("Trying to login...");
-    ApiService::login_with_token(AUTHENTICATOR.get(), INITSTATE.get())
+    ApiService::login_with_token(&state.authenticator, &state.init_state)
         .await
         .map_err(|e| e.to_string())
         .map(|_| {
@@ -30,44 +28,52 @@ pub async fn try_login() -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn login_with_credentials(username: String, password: String) -> Result<(), String> {
-    ApiService::login_with_credentials(username, password, AUTHENTICATOR.get())
+pub async fn login_with_credentials(
+    username: String,
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ApiService::login_with_credentials(username, password, &state.authenticator)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn login_with_2fa(code: String, two_factor_type: String) -> Result<(), String> {
+pub async fn login_with_2fa(
+    code: String,
+    two_factor_type: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     if two_factor_type == "emailOtp" {
-        ApiService::login_with_email_2fa(code, AUTHENTICATOR.get())
+        ApiService::login_with_email_2fa(code, &state.authenticator, &state.init_state)
             .await
             .map_err(|e| e.to_string())?;
     } else {
-        ApiService::login_with_2fa(code, AUTHENTICATOR.get())
+        ApiService::login_with_2fa(code, &state.authenticator)
             .await
             .map_err(|e| e.to_string())?;
     }
     // call login_with_token to set user id information
-    ApiService::login_with_token(AUTHENTICATOR.get(), INITSTATE.get())
+    ApiService::login_with_token(&state.authenticator, &state.init_state)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn logout() -> Result<(), String> {
-    ApiService::logout(AUTHENTICATOR.get())
+pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    ApiService::logout(&state.authenticator, &state.init_state)
         .await
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_favorite_worlds() -> Result<(), String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
+pub async fn get_favorite_worlds(state: State<'_, AppState>) -> Result<(), String> {
+    let cookie_store = state.authenticator.read().await.get_cookies();
 
-    let user_id = INITSTATE.get().read().await.user_id.clone();
+    let user_id = state.init_state.read().await.user_id.clone();
 
     let worlds = match ApiService::get_favorite_worlds(cookie_store, user_id).await {
         Ok(worlds) => worlds,
@@ -82,7 +88,7 @@ pub async fn get_favorite_worlds() -> Result<(), String> {
     // Reverse the order to preserve the original date added order
     let worlds = worlds.into_iter().rev().collect::<Vec<_>>();
 
-    match FolderManager::add_worlds(WORLDS.get(), worlds) {
+    match FolderManager::add_worlds(&state.worlds, worlds) {
         Ok(_) => Ok(()),
         Err(e) => {
             log::info!("Failed to add worlds to folder: {}", e);
@@ -96,31 +102,48 @@ pub async fn get_favorite_worlds() -> Result<(), String> {
 pub async fn get_world(
     world_id: String,
     dont_save_to_local: Option<bool>,
+    state: State<'_, AppState>,
 ) -> Result<WorldDetails, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
-    let world_copy = WORLDS.get().read().unwrap().clone();
+    let cookie_store = state.authenticator.read().await.get_cookies();
+    let cached_world = state
+        .worlds
+        .read()
+        .map_err(|e| format!("Failed to read worlds: {}", e))?
+        .get(&world_id)
+        .cloned();
 
-    let user_id = INITSTATE.get().read().await.user_id.clone();
+    let user_id = state.init_state.read().await.user_id.clone();
 
-    let world = match ApiService::get_world_by_id(world_id, cookie_store, world_copy, user_id).await
-    {
-        Ok(world) => world,
-        Err(e) => {
-            log::info!("Failed to fetch world: {}", e);
-            return Err(format!("Failed to fetch world: {}", e));
-        }
-    };
+    let world =
+        match ApiService::get_world_by_id(world_id.clone(), cookie_store, cached_world, user_id)
+            .await
+        {
+            Ok(world) => world,
+            Err(e) => {
+                log::info!("Failed to fetch world: {}", e);
+                return Err(format!("Failed to fetch world: {}", e));
+            }
+        };
 
     log::info!("Received world: {:#?}", world); // Debug print the world
     if let Some(dont_save) = dont_save_to_local {
         // If the flag is set to true, skip saving the world to local storage.
         if dont_save {
             log::info!("Not saving world to local storage");
-            return Ok(world.to_world_details());
+            return match FolderManager::get_world_details(world.world_id.clone(), &state.worlds) {
+                Ok(details) => Ok(details),
+                Err(e) => {
+                    log::info!("Failed to read world from folder: {}", e);
+                    Ok(world.to_world_details())
+                }
+            };
         }
     }
-    match FolderManager::add_worlds(WORLDS.get(), vec![world.clone()]) {
-        Ok(_) => Ok(world.to_world_details()),
+    match FolderManager::add_worlds(&state.worlds, vec![world.clone()]) {
+        Ok(_) => FolderManager::get_world_details(world.world_id, &state.worlds).map_err(|e| {
+            log::info!("Failed to read world after save: {}", e);
+            format!("Failed to read world after save: {}", e)
+        }),
         Err(e) => {
             log::info!("Failed to add world to folder: {}", e);
             Err(format!("Failed to add world to folder: {}", e))
@@ -130,29 +153,50 @@ pub async fn get_world(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn check_world_info(world_id: String) -> Result<WorldDetails, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
-    let world_copy = WORLDS.get().read().unwrap().clone();
+pub async fn check_world_info(
+    world_id: String,
+    state: State<'_, AppState>,
+) -> Result<WorldDetails, String> {
+    let cookie_store = state.authenticator.read().await.get_cookies();
+    let cached_world = state
+        .worlds
+        .read()
+        .map_err(|e| format!("Failed to read worlds: {}", e))?
+        .get(&world_id)
+        .cloned();
 
-    let user_id = INITSTATE.get().read().await.user_id.clone();
+    let user_id = state.init_state.read().await.user_id.clone();
 
-    let world = match ApiService::get_world_by_id(world_id, cookie_store, world_copy, user_id).await
-    {
-        Ok(world) => world,
-        Err(e) => {
-            log::info!("Failed to fetch world: {}", e);
-            return Err(format!("Failed to fetch world: {}", e));
-        }
-    };
+    let world =
+        match ApiService::get_world_by_id(world_id, cookie_store, cached_world, user_id).await {
+            Ok(world) => world,
+            Err(e) => {
+                log::info!("Failed to fetch world: {}", e);
+                return Err(format!("Failed to fetch world: {}", e));
+            }
+        };
 
     log::info!("Received world: {:#?}", world); // Debug print the world
-    Ok(world.to_world_details())
+    let mut details = world.to_world_details();
+
+    if let Ok(custom_tags) = FolderManager::get_custom_tags(details.world_id.clone(), &state.worlds)
+    {
+        for tag in custom_tags {
+            if !details.tags.contains(&tag) {
+                details.tags.push(tag);
+            }
+        }
+    }
+
+    Ok(details)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_recently_visited_worlds() -> Result<Vec<WorldDisplayData>, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
+pub async fn get_recently_visited_worlds(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorldDisplayData>, String> {
+    let cookie_store = state.authenticator.read().await.get_cookies();
 
     let worlds = match ApiService::get_recently_visited_worlds(cookie_store).await {
         Ok(worlds) => worlds,
@@ -173,8 +217,9 @@ pub async fn search_worlds(
     exclude_tags: Vec<String>,
     search: String,
     page: usize,
+    state: State<'_, AppState>,
 ) -> Result<Vec<WorldDisplayData>, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
+    let cookie_store = state.authenticator.read().await.get_cookies();
 
     let sort = if sort.is_empty() { None } else { Some(sort) };
 
@@ -210,9 +255,10 @@ pub async fn create_world_instance(
     instance_type_str: String,
     region_str: String,
     handle: State<'_, AppHandle>,
+    state: State<'_, AppState>,
 ) -> Result<InstanceInfo, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
-    let user_id = INITSTATE.get().read().await.user_id.clone();
+    let cookie_store = state.authenticator.read().await.get_cookies();
+    let user_id = state.init_state.read().await.user_id.clone();
 
     let result = ApiService::create_world_instance(
         world_id,
@@ -235,9 +281,9 @@ pub async fn create_world_instance(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_user_groups() -> Result<Vec<UserGroup>, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
-    let user_id = INITSTATE.get().read().await.user_id.clone();
+pub async fn get_user_groups(state: State<'_, AppState>) -> Result<Vec<UserGroup>, String> {
+    let cookie_store = state.authenticator.read().await.get_cookies();
+    let user_id = state.init_state.read().await.user_id.clone();
 
     let groups = match ApiService::get_user_groups(cookie_store, user_id).await {
         Ok(groups) => groups,
@@ -254,8 +300,9 @@ pub async fn get_user_groups() -> Result<Vec<UserGroup>, String> {
 #[specta::specta]
 pub async fn get_permission_for_create_group_instance(
     group_id: String,
+    state: State<'_, AppState>,
 ) -> Result<GroupInstancePermissionInfo, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
+    let cookie_store = state.authenticator.read().await.get_cookies();
     let permission =
         match ApiService::get_permission_for_create_group_instance(cookie_store, group_id).await {
             Ok(permission) => permission,
@@ -281,8 +328,9 @@ pub async fn create_group_instance(
     region_str: String,
     queue_enabled: bool,
     handle: State<'_, AppHandle>,
+    state: State<'_, AppState>,
 ) -> Result<InstanceInfo, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
+    let cookie_store = state.authenticator.read().await.get_cookies();
 
     let result = ApiService::create_group_instance(
         world_id,
@@ -311,8 +359,9 @@ pub async fn open_instance_in_client(
     world_id: String,
     instance_id: String,
     handle: State<'_, AppHandle>,
+    state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let cookie_store = AUTHENTICATOR.get().read().await.get_cookies();
+    let cookie_store = state.authenticator.read().await.get_cookies();
 
     ApiService::open_instance_in_client(cookie_store, &world_id, &instance_id, (*handle).clone())
         .await

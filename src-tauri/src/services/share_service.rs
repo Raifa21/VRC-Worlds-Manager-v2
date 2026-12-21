@@ -1,4 +1,5 @@
-use crate::definitions::{FolderModel, WorldApiData, WorldModel};
+use crate::definitions::WorldApiData;
+use crate::{FolderStore, WorldStore};
 use chrono::Utc;
 use hex;
 use hmac::{Hmac, Mac};
@@ -55,10 +56,23 @@ fn compute_hmac(data: &str) -> Result<String, String> {
     Ok(sig)
 }
 
+/// Verify a hex-encoded HMAC SHA-256 in constant time
+fn verify_hmac(data: &str, provided_hex: &str) -> Result<(), String> {
+    let key = HMAC_KEY
+        .ok_or_else(|| "HMAC_KEY environment variable not set at compile time".to_string())?;
+    let provided_bytes = hex::decode(provided_hex).map_err(|_| "HMAC mismatch".to_string())?;
+
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes())
+        .map_err(|e| format!("Failed to create HMAC: {}", e))?;
+    mac.update(data.as_bytes());
+    mac.verify_slice(&provided_bytes)
+        .map_err(|_| "HMAC mismatch".to_string())
+}
+
 fn get_worlds(
     name: &str,
-    folders_lock: &RwLock<Vec<FolderModel>>,
-    worlds_lock: &RwLock<Vec<WorldModel>>,
+    folders_lock: &RwLock<FolderStore>,
+    worlds_lock: &RwLock<WorldStore>,
 ) -> Result<Vec<WorldApiData>, String> {
     let folders = folders_lock
         .read()
@@ -68,12 +82,10 @@ fn get_worlds(
         .map_err(|_| "Failed to read worlds".to_string())?;
 
     let mut world_data = Vec::new();
-    for folder in folders.iter() {
-        if folder.folder_name == name {
-            for world_id in &folder.world_ids {
-                if let Some(world) = worlds.iter().find(|w| w.api_data.world_id == *world_id) {
-                    world_data.push(world.api_data.clone());
-                }
+    if let Some(folder) = folders.get(name) {
+        for world_id in &folder.world_ids {
+            if let Some(world) = worlds.get(world_id) {
+                world_data.push(world.api_data.clone());
             }
         }
     }
@@ -137,8 +149,8 @@ async fn post_folder(name: &str, worlds: &[WorldApiData]) -> Result<(String, Str
 /// Share the folder with the remote Worker
 pub async fn share_folder(
     name: &str,
-    folders_lock: &RwLock<Vec<FolderModel>>,
-    worlds_lock: &RwLock<Vec<WorldModel>>,
+    folders_lock: &RwLock<FolderStore>,
+    worlds_lock: &RwLock<WorldStore>,
 ) -> Result<(String, String), String> {
     // 1) Load worlds from the specified folder
     let worlds = get_worlds(name, folders_lock, worlds_lock)
@@ -172,20 +184,13 @@ pub async fn download_folder(share_id: &str) -> Result<(String, Vec<WorldApiData
     }
 
     let folder: ShareRequest = res.json().await.map_err(|e| e.to_string())?;
-    // Validate the HMAC
+    // Validate the HMAC in constant time without leaking the expected digest
     let signing = SigningPayload {
         name: &folder.name,
         worlds: &folder.worlds,
     };
     let data_str = serde_json::to_string(&signing).map_err(|e| e.to_string())?;
-    let expected_hmac =
-        compute_hmac(&data_str).map_err(|e| format!("Failed to compute HMAC: {}", e))?;
-    if expected_hmac != folder.hmac {
-        return Err(format!(
-            "HMAC mismatch: expected {}, got {}",
-            expected_hmac, folder.hmac
-        ));
-    }
+    verify_hmac(&data_str, &folder.hmac)?;
 
     // Return the folder name and worlds
     Ok((folder.name, folder.worlds))

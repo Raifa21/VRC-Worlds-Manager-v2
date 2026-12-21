@@ -15,6 +15,6 @@ pub use encryption_service::EncryptionService;
 pub use export_service::ExportService;
 pub use file_service::FileService;
 pub use folder_manager::FolderManager;
-pub use initialize_service::{initialize_app, set_preferences};
+pub use initialize_service::initialize_app;
 pub use share_service::{download_folder, share_folder};
 pub use sorting_service::SortingService;

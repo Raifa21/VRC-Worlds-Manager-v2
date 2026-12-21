@@ -2,9 +2,11 @@ use api::auth::VRChatAPIClientAuthenticator;
 use commands::generate_tauri_specta_builder;
 use definitions::{FolderModel, InitState, PreferenceModel, WorldModel};
 use directories::BaseDirs;
+use indexmap::IndexMap;
 use services::ApiService;
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use state::InitCell;
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tauri::async_runtime::Mutex;
 use tauri::{AppHandle, Manager};
@@ -28,13 +30,19 @@ mod services;
 mod task;
 mod updater;
 
-static PREFERENCES: InitCell<RwLock<PreferenceModel>> = InitCell::new();
-static FOLDERS: InitCell<RwLock<Vec<FolderModel>>> = InitCell::new();
-static WORLDS: InitCell<RwLock<Vec<WorldModel>>> = InitCell::new();
-static INITSTATE: InitCell<tokio::sync::RwLock<InitState>> = InitCell::new();
-static AUTHENTICATOR: InitCell<tokio::sync::RwLock<VRChatAPIClientAuthenticator>> = InitCell::new();
+pub type WorldStore = HashMap<String, WorldModel>;
+pub type FolderStore = IndexMap<String, FolderModel>;
+
+pub struct AppState {
+    pub preferences: RwLock<PreferenceModel>,
+    pub folders: RwLock<FolderStore>,
+    pub worlds: RwLock<WorldStore>,
+    pub init_state: tokio::sync::RwLock<InitState>,
+    pub authenticator: tokio::sync::RwLock<VRChatAPIClientAuthenticator>,
+    pub memo_manager: RwLock<MemoManager>,
+}
+
 static RATE_LIMIT_STORE: InitCell<RwLock<api::RateLimitStore>> = InitCell::new();
-static MEMO_MANAGER: InitCell<RwLock<MemoManager>> = InitCell::new();
 
 /// Application entry point for all platforms
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -56,16 +64,12 @@ pub fn run() {
 
     #[cfg(desktop)]
     {
-        tauri_builder = tauri_builder.plugin(tauri_plugin_single_instance::init(|_app, argv, _cwd| {
-            println!("a new app instance was opened with {argv:?} and the deep link event was already triggered");
-            // when defining deep link schemes at runtime, you must also check `argv` here
-        }));
         tauri_builder =
-            tauri_builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-                let _ = app
-                    .get_webview_window("main")
-                    .expect("no main window")
-                    .set_focus();
+            tauri_builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+                log::info!("a new app instance was opened with {argv:?}");
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_focus();
+                }
             }));
     }
 
@@ -116,20 +120,26 @@ pub fn run() {
             commands::patreon_cache::init_cache();
             log::info!("Patreon cache initialized");
 
-            if let Err(e) = initialize_app() {
-                log::error!("Failed to initialize app: {}", e);
-            }
+            let app_state = match build_app_state() {
+                Ok(state) => state,
+                Err((state, e)) => {
+                    log::error!("Failed to initialize app: {}", e);
+                    state
+                }
+            };
 
-            app.manage(Arc::new(Mutex::new(
-                (get_update_handler(
-                    app.handle().clone(),
-                    &PREFERENCES
-                        .get()
-                        .read()
-                        .expect("Failed to read preferences")
-                        .update_channel,
-                )),
-            )));
+            let update_channel = app_state
+                .preferences
+                .read()
+                .expect("Failed to read preferences")
+                .update_channel
+                .clone();
+
+            app.manage(app_state);
+            app.manage(Arc::new(Mutex::new(get_update_handler(
+                app.handle().clone(),
+                &update_channel,
+            ))));
 
             Ok(())
         })
@@ -138,7 +148,24 @@ pub fn run() {
     log::info!("Application started");
 }
 
-fn initialize_app() -> Result<(), String> {
+fn build_app_state() -> Result<AppState, (AppState, String)> {
+    let fallback_state = |e: String| -> (AppState, String) {
+        log::info!("Error initializing app: {}", e);
+        (
+            AppState {
+                preferences: RwLock::new(PreferenceModel::new()),
+                folders: RwLock::new(FolderStore::new()),
+                worlds: RwLock::new(WorldStore::new()),
+                init_state: tokio::sync::RwLock::new(InitState::error(e.clone())),
+                authenticator: tokio::sync::RwLock::new(VRChatAPIClientAuthenticator::new(
+                    String::new(),
+                )),
+                memo_manager: RwLock::new(MemoManager::empty()),
+            },
+            e,
+        )
+    };
+
     match services::initialize_service::initialize_app() {
         Ok((preferences, folders, worlds, cookies, init_state)) => {
             let memo_path = BaseDirs::new()
@@ -146,31 +173,25 @@ fn initialize_app() -> Result<(), String> {
                 .data_local_dir()
                 .join("VRC_Worlds_Manager_new")
                 .join("memo.json");
-            let memo_manager = MemoManager::load(memo_path)?;
+            let memo_manager = match MemoManager::load(memo_path) {
+                Ok(m) => m,
+                Err(e) => return Err(fallback_state(e)),
+            };
 
             log::info!("App initialized successfully");
-            PREFERENCES.set(RwLock::new(preferences));
-            FOLDERS.set(RwLock::new(folders));
-            WORLDS.set(RwLock::new(worlds));
-            INITSTATE.set(tokio::sync::RwLock::new(init_state));
-            let cookie_store = ApiService::initialize_with_cookies(cookies.clone());
-            AUTHENTICATOR.set(tokio::sync::RwLock::new(
-                VRChatAPIClientAuthenticator::from_cookie_store(cookie_store),
-            ));
-            MEMO_MANAGER.set(RwLock::new(memo_manager));
-            Ok(())
+            let cookie_store = ApiService::initialize_with_cookies(cookies);
+            Ok(AppState {
+                preferences: RwLock::new(preferences),
+                folders: RwLock::new(folders),
+                worlds: RwLock::new(worlds),
+                init_state: tokio::sync::RwLock::new(init_state),
+                authenticator: tokio::sync::RwLock::new(
+                    VRChatAPIClientAuthenticator::from_cookie_store(cookie_store),
+                ),
+                memo_manager: RwLock::new(memo_manager),
+            })
         }
-        Err(e) => {
-            log::info!("Error initializing app: {}", e);
-            PREFERENCES.set(RwLock::new(PreferenceModel::new()));
-            FOLDERS.set(RwLock::new(vec![]));
-            WORLDS.set(RwLock::new(vec![]));
-            INITSTATE.set(tokio::sync::RwLock::new(InitState::error(e.clone())));
-            AUTHENTICATOR.set(tokio::sync::RwLock::new(VRChatAPIClientAuthenticator::new(
-                String::new(),
-            )));
-            Err(e)
-        }
+        Err(e) => Err(fallback_state(e)),
     }
 }
 
