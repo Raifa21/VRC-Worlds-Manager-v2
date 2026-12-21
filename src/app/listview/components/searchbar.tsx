@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useSelectedWorldsStore } from '../hook/use-selected-worlds';
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { usePopupStore } from '../hook/usePopups/store';
 import { useFolders } from '../hook/use-folders';
 import { Badge } from '@/components/ui/badge';
@@ -76,6 +76,21 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
   const clearRef = useRef<HTMLButtonElement>(null);
   const wrapFolders = false; // behavior retained but state managed internally no-op
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [localSearch, setLocalSearch] = useState(searchQuery);
+
+  // Sync local input when searchQuery is cleared externally (e.g. Clear All)
+  useEffect(() => {
+    setLocalSearch(searchQuery);
+  }, [searchQuery]);
+
+  // Debounce search query propagation to avoid running filters on every rapid keystroke
+  useEffect(() => {
+    if (localSearch === searchQuery) return;
+    const timer = setTimeout(() => {
+      setSearchQuery(localSearch);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [localSearch, searchQuery, setSearchQuery]);
 
   const setPopup = usePopupStore((state) => state.setPopup);
 
@@ -119,8 +134,8 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
                 ref={searchInputRef}
                 type="text"
                 placeholder={t('world-grid:search-placeholder')}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                value={localSearch}
+                onChange={(e) => setLocalSearch(e.target.value)}
                 className="h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:ring-2 focus:ring-ring focus:ring-offset-2 pr-10"
               />
 
