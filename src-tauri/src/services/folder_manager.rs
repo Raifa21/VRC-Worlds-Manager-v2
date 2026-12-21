@@ -77,6 +77,41 @@ impl FolderManager {
         Ok(())
     }
 
+    /// Adds multiple worlds to a folder in a single lock acquisition and disk write
+    pub fn add_worlds_to_folder(
+        folder_name: String,
+        world_ids: Vec<String>,
+        folders: &RwLock<Vec<FolderModel>>,
+        worlds: &RwLock<Vec<WorldModel>>,
+    ) -> Result<(), AppError> {
+        let mut folders_lock = folders
+            .write()
+            .map_err(|_| ConcurrencyError::PoisonedLock)?;
+        let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
+
+        let folder = folders_lock
+            .iter_mut()
+            .find(|f| f.folder_name == folder_name)
+            .ok_or_else(|| EntityError::FolderNotFound(folder_name.clone()))?;
+
+        let target_ids: HashSet<&str> = world_ids.iter().map(String::as_str).collect();
+        let mut existing_in_folder: HashSet<String> = folder.world_ids.iter().cloned().collect();
+
+        for world in worlds_lock.iter_mut() {
+            if target_ids.contains(world.api_data.world_id.as_str()) {
+                if !world.user_data.folders.iter().any(|f| f == &folder_name) {
+                    world.user_data.folders.push(folder_name.clone());
+                }
+                if existing_in_folder.insert(world.api_data.world_id.clone()) {
+                    folder.world_ids.push(world.api_data.world_id.clone());
+                }
+            }
+        }
+
+        FileService::write_folders(&folders_lock)?;
+        Ok(())
+    }
+
     /// Removes a world from a folder
     /// Does not do anything if the world is not in the folder
     ///
@@ -357,25 +392,24 @@ impl FolderManager {
         folders: &RwLock<Vec<FolderModel>>,
         worlds: &RwLock<Vec<WorldModel>>,
     ) -> Result<(), AppError> {
+        // Acquire folders before worlds to match global lock ordering
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
+        let mut worlds_lock = worlds.write().map_err(|_| ConcurrencyError::PoisonedLock)?;
 
         let folder_index = folders_lock.iter().position(|f| f.folder_name == name);
         match folder_index {
             Some(index) => {
-                let world_ids = folders_lock[index].world_ids.clone();
-                folders_lock.remove(index);
-                FileService::write_folders(&*folders_lock)?;
-                drop(folders_lock);
-                for world_id in world_ids {
-                    FolderManager::remove_world_from_folder(
-                        name.clone(),
-                        world_id,
-                        folders,
-                        worlds,
-                    )?;
+                let removed = folders_lock.remove(index);
+                let removed_ids: HashSet<&str> =
+                    removed.world_ids.iter().map(String::as_str).collect();
+                for world in worlds_lock.iter_mut() {
+                    if removed_ids.contains(world.api_data.world_id.as_str()) {
+                        world.user_data.folders.retain(|f| f != &name);
+                    }
                 }
+                FileService::write_folders(&folders_lock)?;
                 Ok(())
             }
             None => Err(EntityError::FolderNotFound(name).into()),

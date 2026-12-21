@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { useLocalization } from '../../../hooks/use-localization';
 import { usePathname, useRouter } from 'next/navigation';
 import { usePopupStore } from './usePopups/store';
+import { useWorldsStore } from './use-worlds';
 
 const EMPTY_FOLDERS: FolderData[] = [];
 
@@ -68,6 +69,26 @@ export function useFolders() {
   };
 
   const deleteFolder = async (name: string): Promise<void> => {
+    const originalIndex = folders.findIndex((f) => f.name === name);
+    const cachedWorlds = useWorldsStore.getState().byKey[name]?.worlds;
+    let savedWorldIds: string[] = cachedWorlds
+      ? cachedWorlds.map((w) => w.worldId)
+      : [];
+    if (!cachedWorlds) {
+      try {
+        const worldsRes = await commands.getWorlds(name);
+        if (worldsRes.status === 'ok') {
+          savedWorldIds = worldsRes.data.map((w) => w.worldId);
+        }
+      } catch {
+        // Non-fatal: still allow folder deletion even if snapshot fails
+      }
+    }
+
+    const wasViewingDeletedFolder =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('folderName') === name;
+
     const result = await deleteFolderCommand(name);
     if (result.status !== 'ok') {
       toast(t('general:error-title'), {
@@ -75,9 +96,49 @@ export function useFolders() {
       });
       throw new Error(result.error);
     } else {
+      if (wasViewingDeletedFolder) {
+        router.replace('/listview/folders/special/all');
+      }
       toast(t('listview-page:folder-deleted-title'), {
         description: t('listview-page:folder-deleted-description', name),
-        duration: 2000,
+        duration: 5000,
+        action: {
+          label: t('listview-page:undo-button'),
+          onClick: async () => {
+            try {
+              const createRes = await createFolderCommand(name);
+              if (createRes.status !== 'ok') throw new Error(createRes.error);
+
+              if (savedWorldIds.length > 0) {
+                const addRes = await commands.addWorldsToFolder(
+                  name,
+                  savedWorldIds,
+                );
+                if (addRes.status !== 'ok') throw new Error(addRes.error);
+              }
+              if (originalIndex >= 0) {
+                await moveFolderCommand(name, originalIndex);
+              }
+              refresh();
+              if (wasViewingDeletedFolder) {
+                router.push(
+                  `/listview/folders/userFolder?folderName=${encodeURIComponent(name)}`,
+                );
+              }
+              toast(t('listview-page:restored-title'), {
+                description: t(
+                  'listview-page:folder-created-description',
+                  name,
+                ),
+              });
+            } catch (e) {
+              error(`Failed to restore deleted folder: ${e}`);
+              toast(t('general:error-title'), {
+                description: t('listview-page:error-create-folder'),
+              });
+            }
+          },
+        },
       });
     }
     mutate('folders');

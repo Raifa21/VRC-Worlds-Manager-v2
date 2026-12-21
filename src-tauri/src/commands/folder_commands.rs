@@ -18,6 +18,21 @@ pub async fn add_world_to_folder(folder_name: String, world_id: String) -> Resul
 
 #[tauri::command]
 #[specta::specta]
+pub async fn add_worlds_to_folder(
+    folder_name: String,
+    world_ids: Vec<String>,
+) -> Result<(), String> {
+    match FolderManager::add_worlds_to_folder(folder_name, world_ids, FOLDERS.get(), WORLDS.get()) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            log::error!("Error adding worlds to folder: {}", e);
+            Err(e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn remove_world_from_folder(folder_name: String, world_id: String) -> Result<(), String> {
     match FolderManager::remove_world_from_folder(
         folder_name,
