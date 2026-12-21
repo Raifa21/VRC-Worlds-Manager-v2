@@ -30,36 +30,24 @@ pub fn restore_from_backup(
         let folders_data: Vec<FolderModel> = serde_json::from_reader(reader)
             .map_err(|e| format!("Failed to parse folders.json: {}", e))?;
 
-        {
-            let mut worlds_lock = worlds.write().map_err(|e| {
-                log::error!("Failed to acquire write lock for worlds: {}", e);
-                "Failed to acquire write lock for worlds".to_string()
-            })?;
-            worlds_lock.clear();
-            log::info!("Cleared existing worlds data");
-        }
-        let mut worlds_lock = worlds.write().map_err(|e| {
-            log::error!("Failed to acquire write lock for worlds: {}", e);
-            "Failed to acquire write lock for worlds".to_string()
-        })?;
-        worlds_lock.extend(worlds_data);
-        FileService::write_worlds(&*worlds_lock).map_err(|e| e.to_string())?;
-        log::info!("Restored {} worlds", worlds_lock.len());
-
-        {
-            let mut folders_lock = folders.write().map_err(|e| {
-                log::error!("Failed to acquire write lock for folders: {}", e);
-                "Failed to acquire write lock for folders".to_string()
-            })?;
-            folders_lock.clear();
-            log::info!("Cleared existing folders data");
-        }
+        // Acquire folders before worlds to match global lock ordering and hold both across swap
         let mut folders_lock = folders.write().map_err(|e| {
             log::error!("Failed to acquire write lock for folders: {}", e);
             "Failed to acquire write lock for folders".to_string()
         })?;
+        let mut worlds_lock = worlds.write().map_err(|e| {
+            log::error!("Failed to acquire write lock for worlds: {}", e);
+            "Failed to acquire write lock for worlds".to_string()
+        })?;
+
+        worlds_lock.clear();
+        worlds_lock.extend(worlds_data);
+        FileService::write_worlds(&worlds_lock).map_err(|e| e.to_string())?;
+        log::info!("Restored {} worlds", worlds_lock.len());
+
+        folders_lock.clear();
         folders_lock.extend(folders_data);
-        FileService::write_folders(&*folders_lock).map_err(|e| e.to_string())?;
+        FileService::write_folders(&folders_lock).map_err(|e| e.to_string())?;
         log::info!("Restored {} folders", folders_lock.len());
     } else {
         log::error!("Backup files not found in the specified path");
@@ -85,43 +73,39 @@ pub fn create_backup(
     fs::create_dir_all(&backup_folder)
         .map_err(|e| format!("Failed to create backup folder: {}", e))?;
 
-    // Save worlds.json
-    {
+    // Hold both read locks in consistent folders-before-worlds order for a consistent snapshot
+    let (num_folders, num_worlds) = {
+        let folders_lock = folders
+            .read()
+            .map_err(|e| format!("Failed to acquire read lock for folders: {}", e))?;
         let worlds_lock = worlds
             .read()
             .map_err(|e| format!("Failed to acquire read lock for worlds: {}", e))?;
+
         let worlds_path = backup_folder.join("worlds.json");
         let file = File::create(&worlds_path).map_err(|e| e.to_string())?;
         let writer = BufWriter::new(file);
-
         serde_json::to_writer_pretty(writer, &*worlds_lock)
             .map_err(|e| format!("Failed to write worlds data: {}", e))?;
-
         log::info!(
             "Backed up {} worlds to {}",
             worlds_lock.len(),
             worlds_path.display()
         );
-    }
 
-    // Save folders.json
-    {
-        let folders_lock = folders
-            .read()
-            .map_err(|e| format!("Failed to acquire read lock for folders: {}", e))?;
         let folders_path = backup_folder.join("folders.json");
         let file = File::create(&folders_path).map_err(|e| e.to_string())?;
         let writer = BufWriter::new(file);
-
         serde_json::to_writer_pretty(writer, &*folders_lock)
             .map_err(|e| format!("Failed to write folders data: {}", e))?;
-
         log::info!(
             "Backed up {} folders to {}",
             folders_lock.len(),
             folders_path.display()
         );
-    }
+
+        (folders_lock.len() as u32, worlds_lock.len() as u32)
+    };
 
     // Add a backup info file with metadata
     {
@@ -131,14 +115,8 @@ pub fn create_backup(
 
         let info = BackupMetaData {
             date: timestamp,
-            number_of_folders: folders
-                .read()
-                .map_err(|e| format!("Failed to acquire read lock for folders: {}", e))?
-                .len() as u32,
-            number_of_worlds: worlds
-                .read()
-                .map_err(|e| format!("Failed to acquire read lock for worlds: {}", e))?
-                .len() as u32,
+            number_of_folders: num_folders,
+            number_of_worlds: num_worlds,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
         };
         serde_json::to_writer_pretty(writer, &info)
