@@ -664,6 +664,8 @@ export function WorldDetailPopup({
                             folders: [],
                             tags: cachedWorldData.tags,
                             capacity: cachedWorldData.capacity,
+                            publicationDate:
+                              cachedWorldData.publicationDate ?? null,
                           }}
                         />
                       </div>

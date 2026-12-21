@@ -22,16 +22,11 @@ import { usePopupStore } from '../hook/usePopups/store';
 import { useFolders } from '../hook/use-folders';
 import { Badge } from '@/components/ui/badge';
 import { FolderType } from '@/types/folders';
-import { useWorldFiltersStore } from '../hook/use-filters';
-
-type SortField =
-  | 'name'
-  | 'authorName'
-  | 'visits'
-  | 'favorites'
-  | 'capacity'
-  | 'dateAdded'
-  | 'lastUpdated';
+import {
+  PLATFORM_LABELS,
+  SortField,
+  useWorldFiltersStore,
+} from '../hook/use-filters';
 
 interface SearchBarProps {
   currentFolder: FolderType;
@@ -50,8 +45,24 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
     setAuthorFilter,
     tagFilters,
     setTagFilters,
+    excludeTagFilters,
+    setExcludeTagFilters,
     folderFilters,
     setFolderFilters,
+    platformFilters,
+    setPlatformFilters,
+    minCapacity,
+    setMinCapacity,
+    maxCapacity,
+    setMaxCapacity,
+    publicationDateFrom,
+    setPublicationDateFrom,
+    publicationDateTo,
+    setPublicationDateTo,
+    lastUpdatedFrom,
+    setLastUpdatedFrom,
+    lastUpdatedTo,
+    setLastUpdatedTo,
     memoTextFilter,
     setMemoTextFilter,
     clearFilters,
@@ -151,6 +162,9 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
               <SelectItem value="lastUpdated">
                 {t('world-grid:sort-last-updated')}
               </SelectItem>
+              <SelectItem value="publicationDate">
+                {t('world-grid:sort-publication-date')}
+              </SelectItem>
             </SelectContent>
           </Select>
           <Button
@@ -190,7 +204,15 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
       {/* Filter Section */}
       {authorFilter ||
       tagFilters.length > 0 ||
+      excludeTagFilters.length > 0 ||
       folderFilters.length > 0 ||
+      platformFilters.length > 0 ||
+      minCapacity !== null ||
+      maxCapacity !== null ||
+      publicationDateFrom ||
+      publicationDateTo ||
+      lastUpdatedFrom ||
+      lastUpdatedTo ||
       memoTextFilter ? (
         <div className="px-4 pb-2 border-b bg-muted/50">
           {/* Header: Filters title + Clear All */}
@@ -429,6 +451,141 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
                   }
                   return null;
                 })()}
+              </div>
+            )}
+
+            {/* EXCLUDE TAGS */}
+            {excludeTagFilters.length > 0 && (
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:exclude-tags')}:
+                </span>
+                {excludeTagFilters.map((tag) => (
+                  <Badge
+                    key={tag}
+                    variant="secondary"
+                    className="flex items-center gap-1"
+                  >
+                    <span className="max-w-[100px] truncate" title={tag}>
+                      {tag}
+                    </span>
+                    <X
+                      className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                      onClick={() =>
+                        setExcludeTagFilters(
+                          excludeTagFilters.filter((tItem) => tItem !== tag),
+                        )
+                      }
+                    />
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {/* PLATFORMS */}
+            {platformFilters.length > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:platform')}:
+                </span>
+                {platformFilters.map((platform) => (
+                  <Badge
+                    key={platform}
+                    variant="secondary"
+                    className="flex items-center gap-1"
+                  >
+                    <span>{PLATFORM_LABELS[platform] ?? platform}</span>
+                    <X
+                      className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                      onClick={() =>
+                        setPlatformFilters(
+                          platformFilters.filter((p) => p !== platform),
+                        )
+                      }
+                    />
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {/* CAPACITY */}
+            {(minCapacity !== null || maxCapacity !== null) && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:capacity')}:
+                </span>
+                <Badge variant="secondary" className="flex items-center gap-1">
+                  <span>
+                    {minCapacity !== null && maxCapacity !== null
+                      ? minCapacity === maxCapacity
+                        ? `${minCapacity}`
+                        : `${minCapacity} – ${maxCapacity}`
+                      : minCapacity !== null
+                        ? t('advanced-search:capacity-min', minCapacity)
+                        : t('advanced-search:capacity-max', maxCapacity)}
+                  </span>
+                  <X
+                    className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                    onClick={() => {
+                      setMinCapacity(null);
+                      setMaxCapacity(null);
+                    }}
+                  />
+                </Badge>
+              </div>
+            )}
+
+            {/* PUBLICATION DATE */}
+            {(publicationDateFrom || publicationDateTo) && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:publication-date')}:
+                </span>
+                <Badge variant="secondary" className="flex items-center gap-1">
+                  <span>
+                    {publicationDateFrom && publicationDateTo
+                      ? publicationDateFrom === publicationDateTo
+                        ? publicationDateFrom
+                        : `${publicationDateFrom} – ${publicationDateTo}`
+                      : publicationDateFrom
+                        ? t('advanced-search:date-from', publicationDateFrom)
+                        : t('advanced-search:date-to', publicationDateTo)}
+                  </span>
+                  <X
+                    className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                    onClick={() => {
+                      setPublicationDateFrom('');
+                      setPublicationDateTo('');
+                    }}
+                  />
+                </Badge>
+              </div>
+            )}
+
+            {/* LAST UPDATED */}
+            {(lastUpdatedFrom || lastUpdatedTo) && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:last-updated')}:
+                </span>
+                <Badge variant="secondary" className="flex items-center gap-1">
+                  <span>
+                    {lastUpdatedFrom && lastUpdatedTo
+                      ? lastUpdatedFrom === lastUpdatedTo
+                        ? lastUpdatedFrom
+                        : `${lastUpdatedFrom} – ${lastUpdatedTo}`
+                      : lastUpdatedFrom
+                        ? t('advanced-search:date-from', lastUpdatedFrom)
+                        : t('advanced-search:date-to', lastUpdatedTo)}
+                  </span>
+                  <X
+                    className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                    onClick={() => {
+                      setLastUpdatedFrom('');
+                      setLastUpdatedTo('');
+                    }}
+                  />
+                </Badge>
               </div>
             )}
           </div>

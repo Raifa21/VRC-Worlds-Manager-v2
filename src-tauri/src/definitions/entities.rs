@@ -139,6 +139,10 @@ impl WorldModel {
             folders: self.user_data.folders.clone(),
             tags: merged_tags,
             capacity: self.api_data.capacity,
+            publication_date: self
+                .api_data
+                .publication_date
+                .map(|dt| dt.format("%Y-%m-%d").to_string()),
         }
     }
 
@@ -174,6 +178,8 @@ pub struct WorldDisplayData {
     pub folders: Vec<String>,
     pub tags: Vec<String>,
     pub capacity: i32,
+    #[serde(rename = "publicationDate", default)]
+    pub publication_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]

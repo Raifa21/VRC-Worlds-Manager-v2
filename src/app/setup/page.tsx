@@ -541,6 +541,7 @@ const WelcomePage: React.FC = () => {
                         folders: [],
                         tags: [],
                         capacity: 16,
+                        publicationDate: '2017-03-09',
                       }}
                     />
                   </div>
