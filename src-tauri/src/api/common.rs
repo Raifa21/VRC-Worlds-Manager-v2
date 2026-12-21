@@ -42,19 +42,18 @@ pub fn record_rate_limit(endpoint: &str) -> u64 {
         data.last_rate_limited = Some(Utc::now());
         data.consecutive_failures += 1;
 
-        // Calculate new backoff with exponential increase
-        let base_backoff = 600000; // 10 minutes in milliseconds
-        let max_backoff = 3600000; // Max 1 hour
+        // Calculate new backoff with exponential increase (saturating to prevent overflow)
+        let base_backoff: u64 = 600000; // 10 minutes in milliseconds
+        let max_backoff: u64 = 3600000; // Max 1 hour
 
-        // Use equal jitter algorithm for exponential backoff
-        let backoff = if data.consecutive_failures > 0 {
-            base_backoff * (2u64.pow((data.consecutive_failures - 1) as u32))
-        } else {
-            base_backoff
-        };
+        let exponent = data.consecutive_failures.saturating_sub(1);
+        let backoff = base_backoff
+            .saturating_mul(2u64.saturating_pow(exponent))
+            .min(max_backoff);
 
-        data.current_backoff_ms = backoff.min(max_backoff);
-        temp = apply_jitter(data.current_backoff_ms);
+        // Apply equal jitter and persist the jittered value so should_backoff enforces it
+        temp = apply_jitter(backoff);
+        data.current_backoff_ms = temp;
         log::warn!(
             "Rate limit recorded for {}: {} consecutive failures, backoff: {}ms",
             endpoint,
@@ -75,7 +74,7 @@ pub fn should_backoff(endpoint: &str) -> Option<u64> {
 
     if let Some(data) = store.endpoints.get(endpoint) {
         if let Some(last_limited) = data.last_rate_limited {
-            let elapsed = (Utc::now() - last_limited).num_milliseconds() as u64;
+            let elapsed = (Utc::now() - last_limited).num_milliseconds().max(0) as u64;
 
             // If we're still in the backoff period
             if elapsed < data.current_backoff_ms {
