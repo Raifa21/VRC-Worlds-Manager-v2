@@ -28,6 +28,16 @@ pub fn restore_from_backup(
         let folders_data: Vec<FolderModel> = serde_json::from_reader(reader)
             .map_err(|e| format!("Failed to parse folders.json: {}", e))?;
 
+        // Build staged stores before taking locks or mutating in-memory state
+        let mut new_worlds = WorldStore::with_capacity(worlds_data.len());
+        for world in worlds_data {
+            new_worlds.insert(world.api_data.world_id.clone(), world);
+        }
+        let mut new_folders = FolderStore::with_capacity(folders_data.len());
+        for folder in folders_data {
+            new_folders.insert(folder.folder_name.clone(), folder);
+        }
+
         // Acquire folders before worlds to match global lock ordering and hold both across swap
         let mut folders_lock = folders.write().map_err(|e| {
             log::error!("Failed to acquire write lock for folders: {}", e);
@@ -38,18 +48,22 @@ pub fn restore_from_backup(
             "Failed to acquire write lock for worlds".to_string()
         })?;
 
-        worlds_lock.clear();
-        for world in worlds_data {
-            worlds_lock.insert(world.api_data.world_id.clone(), world);
+        // Persist staged stores before mutating in-memory state; roll back worlds on disk if folders fail
+        FileService::write_worlds(&new_worlds).map_err(|e| e.to_string())?;
+        if let Err(e) = FileService::write_folders(&new_folders) {
+            if let Err(rollback_err) = FileService::write_worlds(&worlds_lock) {
+                log::error!(
+                    "Failed to roll back worlds.json after folders.json write failure: {}",
+                    rollback_err
+                );
+            }
+            return Err(e.to_string());
         }
-        FileService::write_worlds(&worlds_lock).map_err(|e| e.to_string())?;
+
+        *worlds_lock = new_worlds;
         log::info!("Restored {} worlds", worlds_lock.len());
 
-        folders_lock.clear();
-        for folder in folders_data {
-            folders_lock.insert(folder.folder_name.clone(), folder);
-        }
-        FileService::write_folders(&folders_lock).map_err(|e| e.to_string())?;
+        *folders_lock = new_folders;
         log::info!("Restored {} folders", folders_lock.len());
     } else {
         log::error!("Backup files not found in the specified path");

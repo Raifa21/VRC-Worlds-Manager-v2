@@ -1,6 +1,7 @@
 import useSWR, { mutate } from 'swr';
 import { commands, FolderData } from '@/lib/bindings';
 import { toast } from 'sonner';
+import { error as logError } from '@tauri-apps/plugin-log';
 import { useLocalization } from '../../../hooks/use-localization';
 import { usePathname, useRouter } from 'next/navigation';
 import { usePopupStore } from './usePopups/store';
@@ -70,18 +71,16 @@ export function useFolders() {
 
   const deleteFolder = async (name: string): Promise<void> => {
     const originalIndex = folders.findIndex((f) => f.name === name);
-    const cachedWorlds = useWorldsStore.getState().byKey[name]?.worlds;
-    let savedWorldIds: string[] = cachedWorlds
-      ? cachedWorlds.map((w) => w.worldId)
-      : [];
-    if (!cachedWorlds) {
-      try {
-        const worldsRes = await commands.getWorlds(name);
-        if (worldsRes.status === 'ok') {
-          savedWorldIds = worldsRes.data.map((w) => w.worldId);
-        }
-      } catch {
-        // Non-fatal: still allow folder deletion even if snapshot fails
+    let savedWorldIds: string[] = [];
+    try {
+      const worldsRes = await commands.getWorlds(name);
+      if (worldsRes.status === 'ok') {
+        savedWorldIds = worldsRes.data.map((w) => w.worldId);
+      }
+    } catch {
+      const cachedWorlds = useWorldsStore.getState().byKey[name]?.worlds;
+      if (cachedWorlds) {
+        savedWorldIds = cachedWorlds.map((w) => w.worldId);
       }
     }
 
@@ -99,40 +98,56 @@ export function useFolders() {
       if (wasViewingDeletedFolder) {
         router.replace('/listview/folders/special/all');
       }
+      let undoStarted = false;
       toast(t('listview-page:folder-deleted-title'), {
         description: t('listview-page:folder-deleted-description', name),
         duration: 5000,
         action: {
           label: t('listview-page:undo-button'),
           onClick: async () => {
+            if (undoStarted) return;
+            undoStarted = true;
             try {
               const createRes = await createFolderCommand(name);
               if (createRes.status !== 'ok') throw new Error(createRes.error);
+              const restoredName = createRes.data;
 
               if (savedWorldIds.length > 0) {
                 const addRes = await commands.addWorldsToFolder(
-                  name,
+                  restoredName,
                   savedWorldIds,
                 );
                 if (addRes.status !== 'ok') throw new Error(addRes.error);
               }
               if (originalIndex >= 0) {
-                await moveFolderCommand(name, originalIndex);
+                const foldersRes = await commands.getFolders();
+                if (foldersRes.status === 'ok' && foldersRes.data.length > 0) {
+                  const targetIndex = Math.min(
+                    originalIndex,
+                    foldersRes.data.length - 1,
+                  );
+                  await moveFolderCommand(restoredName, targetIndex);
+                }
               }
-              refresh();
+              await refresh();
+              useWorldsStore
+                .getState()
+                .load(restoredName, { force: true })
+                .catch(() => {});
               if (wasViewingDeletedFolder) {
                 router.push(
-                  `/listview/folders/userFolder?folderName=${encodeURIComponent(name)}`,
+                  `/listview/folders/userFolder?folderName=${encodeURIComponent(restoredName)}`,
                 );
               }
               toast(t('listview-page:restored-title'), {
                 description: t(
                   'listview-page:folder-created-description',
-                  name,
+                  restoredName,
                 ),
               });
             } catch (e) {
-              error(`Failed to restore deleted folder: ${e}`);
+              undoStarted = false;
+              logError(`Failed to restore deleted folder: ${e}`);
               toast(t('general:error-title'), {
                 description: t('listview-page:error-create-folder'),
               });
@@ -189,12 +204,13 @@ export function useFolders() {
     });
     try {
       const result = await commands.downloadFolder(UUID);
-      toast.dismiss(loadingToastId);
       if (result.status === 'ok') {
         const folderName = result.data[0];
         const hiddenWorlds = result.data[1];
         await refresh();
-        router.push(`/listview/folders/userFolder?folderName=${folderName}`);
+        router.push(
+          `/listview/folders/userFolder?folderName=${encodeURIComponent(folderName)}`,
+        );
         if (hiddenWorlds.length > 0) {
           setPopup('showImportedFolderContainsHidden', hiddenWorlds);
         }
@@ -210,11 +226,12 @@ export function useFolders() {
         });
       }
     } catch (e) {
-      toast.dismiss(loadingToastId);
-      error(`Failed to import folder: ${e}`);
+      logError(`Failed to import folder: ${e}`);
       toast.error(t('general:error-title'), {
         description: t('listview-page:error-import-folder'),
       });
+    } finally {
+      toast.dismiss(loadingToastId);
     }
   };
 

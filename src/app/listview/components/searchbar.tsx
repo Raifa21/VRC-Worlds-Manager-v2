@@ -77,16 +77,21 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
   const wrapFolders = false; // behavior retained but state managed internally no-op
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [localSearch, setLocalSearch] = useState(searchQuery);
+  const lastCommittedSearchRef = useRef(searchQuery);
 
-  // Sync local input when searchQuery is cleared externally (e.g. Clear All)
+  // Sync local input only when searchQuery changes externally (e.g. Clear All)
   useEffect(() => {
-    setLocalSearch(searchQuery);
+    if (searchQuery !== lastCommittedSearchRef.current) {
+      lastCommittedSearchRef.current = searchQuery;
+      setLocalSearch(searchQuery);
+    }
   }, [searchQuery]);
 
   // Debounce search query propagation to avoid running filters on every rapid keystroke
   useEffect(() => {
     if (localSearch === searchQuery) return;
     const timer = setTimeout(() => {
+      lastCommittedSearchRef.current = localSearch;
       setSearchQuery(localSearch);
     }, 120);
     return () => clearTimeout(timer);
@@ -525,87 +530,90 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
 
             {/* CAPACITY */}
             {(minCapacity !== null || maxCapacity !== null) && (
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-xs text-muted-foreground">
-                  {t('advanced-search:capacity')}:
-                </span>
-                <Badge variant="secondary" className="flex items-center gap-1">
-                  <span>
-                    {minCapacity !== null && maxCapacity !== null
-                      ? minCapacity === maxCapacity
-                        ? `${minCapacity}`
-                        : `${minCapacity} – ${maxCapacity}`
-                      : minCapacity !== null
-                        ? t('advanced-search:capacity-min', minCapacity)
-                        : t('advanced-search:capacity-max', maxCapacity)}
-                  </span>
-                  <X
-                    className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
-                    onClick={() => {
-                      setMinCapacity(null);
-                      setMaxCapacity(null);
-                    }}
-                  />
-                </Badge>
-              </div>
+              <RangeFilterBadge
+                label={t('advanced-search:capacity')}
+                text={
+                  minCapacity !== null && maxCapacity !== null
+                    ? minCapacity === maxCapacity
+                      ? `${minCapacity}`
+                      : `${minCapacity} – ${maxCapacity}`
+                    : minCapacity !== null
+                      ? t('advanced-search:capacity-min', minCapacity)
+                      : t('advanced-search:capacity-max', maxCapacity)
+                }
+                onClear={() => {
+                  setMinCapacity(null);
+                  setMaxCapacity(null);
+                }}
+              />
             )}
 
             {/* PUBLICATION DATE */}
             {(publicationDateFrom || publicationDateTo) && (
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-xs text-muted-foreground">
-                  {t('advanced-search:publication-date')}:
-                </span>
-                <Badge variant="secondary" className="flex items-center gap-1">
-                  <span>
-                    {publicationDateFrom && publicationDateTo
-                      ? publicationDateFrom === publicationDateTo
-                        ? publicationDateFrom
-                        : `${publicationDateFrom} – ${publicationDateTo}`
-                      : publicationDateFrom
-                        ? t('advanced-search:date-from', publicationDateFrom)
-                        : t('advanced-search:date-to', publicationDateTo)}
-                  </span>
-                  <X
-                    className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
-                    onClick={() => {
-                      setPublicationDateFrom('');
-                      setPublicationDateTo('');
-                    }}
-                  />
-                </Badge>
-              </div>
+              <RangeFilterBadge
+                label={t('advanced-search:publication-date')}
+                text={formatDateRangeBadge(
+                  publicationDateFrom,
+                  publicationDateTo,
+                  t,
+                )}
+                onClear={() => {
+                  setPublicationDateFrom('');
+                  setPublicationDateTo('');
+                }}
+              />
             )}
 
             {/* LAST UPDATED */}
             {(lastUpdatedFrom || lastUpdatedTo) && (
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-xs text-muted-foreground">
-                  {t('advanced-search:last-updated')}:
-                </span>
-                <Badge variant="secondary" className="flex items-center gap-1">
-                  <span>
-                    {lastUpdatedFrom && lastUpdatedTo
-                      ? lastUpdatedFrom === lastUpdatedTo
-                        ? lastUpdatedFrom
-                        : `${lastUpdatedFrom} – ${lastUpdatedTo}`
-                      : lastUpdatedFrom
-                        ? t('advanced-search:date-from', lastUpdatedFrom)
-                        : t('advanced-search:date-to', lastUpdatedTo)}
-                  </span>
-                  <X
-                    className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
-                    onClick={() => {
-                      setLastUpdatedFrom('');
-                      setLastUpdatedTo('');
-                    }}
-                  />
-                </Badge>
-              </div>
+              <RangeFilterBadge
+                label={t('advanced-search:last-updated')}
+                text={formatDateRangeBadge(lastUpdatedFrom, lastUpdatedTo, t)}
+                onClear={() => {
+                  setLastUpdatedFrom('');
+                  setLastUpdatedTo('');
+                }}
+              />
             )}
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function formatDateRangeBadge(
+  from: string,
+  to: string,
+  t: (key: string, ...args: any[]) => string,
+): string {
+  if (from && to) {
+    return from === to ? from : `${from} – ${to}`;
+  }
+  return from
+    ? t('advanced-search:date-from', from)
+    : t('advanced-search:date-to', to);
+}
+
+function RangeFilterBadge({
+  label,
+  text,
+  onClear,
+}: {
+  label: string;
+  text: string;
+  onClear: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2 shrink-0">
+      <span className="text-xs text-muted-foreground">{label}:</span>
+      <Badge variant="secondary" className="flex items-center gap-1">
+        <span>{text}</span>
+        <X
+          className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+          onClick={onClear}
+        />
+      </Badge>
     </div>
   );
 }

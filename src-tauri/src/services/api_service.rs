@@ -25,26 +25,6 @@ pub struct InstanceInfo {
 }
 
 impl ApiService {
-    /// Saves the cookie store to disk
-    ///
-    /// # Arguments
-    /// * `cookie_store` - The cookie store to save
-    ///
-    /// # Returns
-    /// Returns a Result containing an empty Ok if the cookies were saved successfully
-    ///
-    /// # Errors
-    /// Returns a string error message if the cookies could not be saved
-    async fn save_cookie_store(cookie_store: Arc<Jar>) -> Result<(), String> {
-        let cookie_str = cookie_store
-            .cookies(&Url::parse("https://api.vrchat.cloud").unwrap())
-            .map(|cookies| cookies.to_str().unwrap_or_default().to_string())
-            .unwrap_or_default();
-        //convert to AuthCookies
-        let auth = AuthCookies::from_cookie_str(&cookie_str);
-        FileService::write_auth(&auth).map_err(|e| e.to_string())
-    }
-
     /// Initializes the API service with the provided cookies
     ///
     /// # Arguments
@@ -175,15 +155,9 @@ impl ApiService {
     ) -> Result<(), String> {
         let mut auth_lock = auth.write().await;
         match auth_lock.login_with_2fa(&code).await {
-            Ok(auth::VRChatAuthStatus::Success(cookies, user)) => {
-                // Store cookies and update AUTHENTICATOR state
+            Ok(auth::VRChatAuthStatus::Success(cookies, _user)) => {
+                // Persist auth cookies to disk
                 FileService::write_auth(&cookies).map_err(|e| e.to_string())?;
-
-                // Save the cookie store to disk
-                let cookie_store = Self::initialize_with_cookies(cookies);
-                Self::save_cookie_store(cookie_store)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 Ok(())
             }
             Ok(auth::VRChatAuthStatus::Requires2FA) => Err("2fa-required".to_string()),
@@ -220,17 +194,11 @@ impl ApiService {
         let mut auth_lock = auth.write().await;
         match auth_lock.login_with_email_2fa(&code).await {
             Ok(auth::VRChatAuthStatus::Success(cookies, user)) => {
-                // Store cookies and update AUTHENTICATOR state
+                // Persist auth cookies and update AUTHENTICATOR/init state
                 FileService::write_auth(&cookies).map_err(|e| e.to_string())?;
                 log::info!("Username: {}, ID: {}", user.username, user.id);
                 auth_lock.update_user_info(user.username);
                 init.write().await.user_id = user.id.clone();
-
-                // Save the cookie store to disk
-                let cookie_store = Self::initialize_with_cookies(cookies);
-                Self::save_cookie_store(cookie_store)
-                    .await
-                    .map_err(|e| e.to_string())?;
                 Ok(())
             }
             Ok(auth::VRChatAuthStatus::Requires2FA) => Err("2fa-required".to_string()),

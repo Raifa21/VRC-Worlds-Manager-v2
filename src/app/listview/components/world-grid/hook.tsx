@@ -2,7 +2,7 @@ import { CardSize, commands, WorldDisplayData } from '@/lib/bindings';
 import { usePopupStore } from '../../hook/usePopups/store';
 import { toast } from 'sonner';
 import { useLocalization } from '@/hooks/use-localization';
-import { use, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { error } from '@tauri-apps/plugin-log';
 import { useSelectedWorldsStore } from '../../hook/use-selected-worlds';
 import { useFolders } from '../../hook/use-folders';
@@ -28,7 +28,10 @@ export function useWorldGrid(
   } = useSelectedWorldsStore();
 
   const loadWorlds = useWorldsStore((s) => s.load);
-  const refresh = () => loadWorlds(currentFolder, { force: true });
+  const refresh = useCallback(
+    () => loadWorlds(currentFolder, { force: true }),
+    [loadWorlds, currentFolder],
+  );
 
   const [cardSize, setCardSize] = useState<CardSize>('Normal');
 

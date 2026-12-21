@@ -247,8 +247,10 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
 
   const [sortedState, setSortedState] = useState<{
     source: WorldDisplayData[];
+    sortField: SortField;
+    sortDirection: 'asc' | 'desc';
     sorted: WorldDisplayData[];
-  }>({ source: [], sorted: [] });
+  }>({ source: [], sortField, sortDirection, sorted: [] });
   const [memoIdSet, setMemoIdSet] = useState<Set<string> | null>(null);
 
   // Load sort preferences from backend on mount
@@ -282,12 +284,15 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     const seq = ++sortSeqRef.current;
 
     if (worlds.length === 0) {
-      setSortedState({ source: worlds, sorted: [] });
+      setSortedState({ source: worlds, sortField, sortDirection, sorted: [] });
       setIsFiltering(false);
       return;
     }
 
-    setIsFiltering(true);
+    // Only show loading skeleton when switching to a new worlds array; keep grid mounted on in-place re-sort
+    if (lastProcessedWorldsRef.current !== worlds) {
+      setIsFiltering(true);
+    }
 
     (async () => {
       let nextSorted: WorldDisplayData[];
@@ -309,7 +314,12 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
       }
 
       if (!cancelled && seq === sortSeqRef.current) {
-        setSortedState({ source: worlds, sorted: nextSorted });
+        setSortedState({
+          source: worlds,
+          sortField,
+          sortDirection,
+          sorted: nextSorted,
+        });
       }
     })();
 
@@ -335,7 +345,7 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     }));
   }, [sortedState.sorted]);
 
-  // 3. Debounced memo text search — ONLY runs when memoTextFilter changes
+  // 3. Debounced memo text search — runs when memoTextFilter changes or worlds refresh while active
   useEffect(() => {
     const trimmed = memoTextFilter.trim();
     if (!trimmed) {
@@ -352,10 +362,12 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
         if (result.status === 'ok') {
           setMemoIdSet(new Set(result.data));
         } else {
+          setMemoIdSet(null);
           toast(t('general:error-title'), { description: result.error });
         }
       } catch (e) {
         if (cancelled || seq !== memoSeqRef.current) return;
+        setMemoIdSet(null);
         error(`Error searching memo text: ${e}`);
         toast(t('general:error-title'), {
           description: t('listview-page:error-search-memo-text'),
@@ -367,12 +379,16 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [memoTextFilter, t]);
+  }, [memoTextFilter, worlds, t]);
 
   // 4. Synchronous O(N) filter + facet computation using precomputed indices
   useEffect(() => {
-    // Wait until sortedState matches the current worlds array so stale folder cards aren't committed
-    if (sortedState.source !== worlds) {
+    // Wait until sortedState matches the current worlds array and active sort settings
+    if (
+      sortedState.source !== worlds ||
+      sortedState.sortField !== sortField ||
+      sortedState.sortDirection !== sortDirection
+    ) {
       return;
     }
 
@@ -491,12 +507,10 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
     const tagsArr = Array.from(tagsSet).sort(baseCollator.compare);
 
     const state = useWorldFiltersStore.getState();
-    if (
-      !arraysEqual(
-        finalList.map((w) => w.worldId),
-        state.filteredWorlds.map((w) => w.worldId),
-      )
-    ) {
+    const worldsUnchanged =
+      finalList.length === state.filteredWorlds.length &&
+      finalList.every((w, i) => w === state.filteredWorlds[i]);
+    if (!worldsUnchanged) {
       setFilteredWorlds(finalList);
     }
     if (!arraysEqual(authorsArr, state.availableAuthors)) {
@@ -544,6 +558,10 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
   }, [
     worlds,
     sortedState.source,
+    sortedState.sortField,
+    sortedState.sortDirection,
+    sortField,
+    sortDirection,
     indexedWorlds,
     searchQuery,
     authorFilter,

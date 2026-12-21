@@ -9,7 +9,10 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { LocalizationContext } from '@/components/localization-context';
 import { cn } from '@/lib/utils';
+
+const MIN_YEAR = 2014;
 
 interface DatePickerProps {
   value: string; // YYYY-MM-DD or ''
@@ -59,9 +62,10 @@ function parseDate(
 }
 
 function formatDate(year: number, month: number, day: number): string {
+  const y = String(year).padStart(4, '0');
   const m = String(month + 1).padStart(2, '0');
   const d = String(day).padStart(2, '0');
-  return `${year}-${m}-${d}`;
+  return `${y}-${m}-${d}`;
 }
 
 export function DatePicker({
@@ -74,6 +78,7 @@ export function DatePicker({
   minDate,
   maxDate,
 }: DatePickerProps) {
+  const { language } = React.useContext(LocalizationContext);
   const [open, setOpen] = React.useState(false);
   const [inputValue, setInputValue] = React.useState(value);
   const containerRef = React.useRef<HTMLDivElement>(null);
@@ -111,13 +116,37 @@ export function DatePicker({
   }, [open]);
 
   const currentYear = now.getFullYear();
+  const maxYear = currentYear + 1;
   const years = React.useMemo(() => {
     const arr: number[] = [];
-    for (let y = currentYear + 1; y >= 2014; y--) {
+    for (let y = maxYear; y >= MIN_YEAR; y--) {
       arr.push(y);
     }
     return arr;
-  }, [currentYear]);
+  }, [maxYear]);
+
+  const weekdays = React.useMemo(() => {
+    try {
+      const fmt = new Intl.DateTimeFormat(language, { weekday: 'short' });
+      // 2024-01-07 is a Sunday
+      return Array.from({ length: 7 }, (_, i) =>
+        fmt.format(new Date(2024, 0, 7 + i)),
+      );
+    } catch {
+      return WEEKDAYS;
+    }
+  }, [language]);
+
+  const months = React.useMemo(() => {
+    try {
+      const fmt = new Intl.DateTimeFormat(language, { month: 'short' });
+      return Array.from({ length: 12 }, (_, i) =>
+        fmt.format(new Date(2024, i, 1)),
+      );
+    } catch {
+      return MONTHS;
+    }
+  }, [language]);
 
   const firstDayOfMonth = new Date(viewYear, viewMonth, 1).getDay();
   const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
@@ -183,19 +212,24 @@ export function DatePicker({
     setInputValue(value);
   };
 
+  const canGoPrev = viewYear > MIN_YEAR || viewMonth > 0;
+  const canGoNext = viewYear < maxYear || viewMonth < 11;
+
   const handlePrevMonth = () => {
+    if (!canGoPrev) return;
     if (viewMonth === 0) {
       setViewMonth(11);
-      setViewYear((y) => y - 1);
+      setViewYear((y) => Math.max(MIN_YEAR, y - 1));
     } else {
       setViewMonth((m) => m - 1);
     }
   };
 
   const handleNextMonth = () => {
+    if (!canGoNext) return;
     if (viewMonth === 11) {
       setViewMonth(0);
-      setViewYear((y) => y + 1);
+      setViewYear((y) => Math.min(maxYear, y + 1));
     } else {
       setViewMonth((m) => m + 1);
     }
@@ -221,7 +255,10 @@ export function DatePicker({
           onFocus={() => setOpen(true)}
           onClick={() => setOpen(true)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setOpen(false);
+            if (e.key === 'Escape' && open) {
+              e.stopPropagation();
+              setOpen(false);
+            }
           }}
           placeholder={placeholder}
           className={cn('h-9 pr-14', !inputValue && 'text-muted-foreground')}
@@ -246,8 +283,13 @@ export function DatePicker({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            setOpen((prev) => !prev);
-            inputRef.current?.focus();
+            setOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                inputRef.current?.focus();
+              }
+              return next;
+            });
           }}
           aria-label="Toggle calendar"
           className="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -276,6 +318,7 @@ export function DatePicker({
               variant="ghost"
               size="icon"
               className="h-7 w-7"
+              disabled={!canGoPrev}
               onClick={handlePrevMonth}
             >
               <ChevronLeft className="h-4 w-4" />
@@ -286,8 +329,8 @@ export function DatePicker({
                 onChange={(e) => setViewMonth(Number(e.target.value))}
                 className="h-7 rounded-md border border-input bg-background px-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-ring"
               >
-                {MONTHS.map((label, idx) => (
-                  <option key={label} value={idx}>
+                {months.map((label, idx) => (
+                  <option key={idx} value={idx}>
                     {label}
                   </option>
                 ))}
@@ -309,6 +352,7 @@ export function DatePicker({
               variant="ghost"
               size="icon"
               className="h-7 w-7"
+              disabled={!canGoNext}
               onClick={handleNextMonth}
             >
               <ChevronRight className="h-4 w-4" />
@@ -316,8 +360,8 @@ export function DatePicker({
           </div>
 
           <div className="grid grid-cols-7 gap-1 text-center text-[11px] text-muted-foreground mb-1">
-            {WEEKDAYS.map((d) => (
-              <div key={d} className="py-1 font-medium">
+            {weekdays.map((d, idx) => (
+              <div key={idx} className="py-1 font-medium">
                 {d}
               </div>
             ))}

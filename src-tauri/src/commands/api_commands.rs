@@ -105,7 +105,12 @@ pub async fn get_world(
     state: State<'_, AppState>,
 ) -> Result<WorldDetails, String> {
     let cookie_store = state.authenticator.read().await.get_cookies();
-    let cached_world = state.worlds.read().unwrap().get(&world_id).cloned();
+    let cached_world = state
+        .worlds
+        .read()
+        .map_err(|e| format!("Failed to read worlds: {}", e))?
+        .get(&world_id)
+        .cloned();
 
     let user_id = state.init_state.read().await.user_id.clone();
 
@@ -153,7 +158,12 @@ pub async fn check_world_info(
     state: State<'_, AppState>,
 ) -> Result<WorldDetails, String> {
     let cookie_store = state.authenticator.read().await.get_cookies();
-    let cached_world = state.worlds.read().unwrap().get(&world_id).cloned();
+    let cached_world = state
+        .worlds
+        .read()
+        .map_err(|e| format!("Failed to read worlds: {}", e))?
+        .get(&world_id)
+        .cloned();
 
     let user_id = state.init_state.read().await.user_id.clone();
 

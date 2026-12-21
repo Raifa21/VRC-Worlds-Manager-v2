@@ -11,18 +11,22 @@ use tauri::State;
 #[tauri::command]
 #[specta::specta]
 pub fn get_theme(state: State<'_, AppState>) -> Result<String, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok(preferences.theme.clone())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_theme(theme: String, state: State<'_, AppState>) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.theme = theme;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -32,18 +36,22 @@ pub fn set_theme(theme: String, state: State<'_, AppState>) -> Result<(), String
 #[tauri::command]
 #[specta::specta]
 pub fn get_language(state: State<'_, AppState>) -> Result<String, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok(preferences.language.clone())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_language(language: String, state: State<'_, AppState>) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.language = language;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -53,18 +61,22 @@ pub fn set_language(language: String, state: State<'_, AppState>) -> Result<(), 
 #[tauri::command]
 #[specta::specta]
 pub fn get_card_size(state: State<'_, AppState>) -> Result<CardSize, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok(preferences.card_size.clone())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_card_size(card_size: CardSize, state: State<'_, AppState>) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.card_size = card_size;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -74,18 +86,22 @@ pub fn set_card_size(card_size: CardSize, state: State<'_, AppState>) -> Result<
 #[tauri::command]
 #[specta::specta]
 pub fn get_region(state: State<'_, AppState>) -> Result<InstanceRegion, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok(preferences.region.clone())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn set_region(region: InstanceRegion, state: State<'_, AppState>) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.region = region;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -98,8 +114,10 @@ pub fn get_starred_filter_items(
     id: FilterItemSelectorStarredType,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     if let Some(filter_item_selector_starred) = &preferences.filter_item_selector_starred {
         match id {
             FilterItemSelectorStarredType::Author => {
@@ -125,8 +143,10 @@ pub fn set_starred_filter_items(
     values: Vec<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
 
     if preferences.filter_item_selector_starred.is_none() {
         let (author, tag, exclude_tag, folder) = match id {
@@ -159,7 +179,7 @@ pub fn set_starred_filter_items(
             }
         }
     }
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -171,8 +191,10 @@ pub fn set_starred_filter_items(
 pub fn get_folder_removal_preference(
     state: State<'_, AppState>,
 ) -> Result<FolderRemovalPreference, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok(preferences.dont_show_remove_from_folder)
 }
 
@@ -182,10 +204,12 @@ pub fn set_folder_removal_preference(
     dont_show_remove_from_folder: FolderRemovalPreference,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.dont_show_remove_from_folder = dont_show_remove_from_folder;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -195,8 +219,10 @@ pub fn set_folder_removal_preference(
 #[tauri::command]
 #[specta::specta]
 pub fn get_update_channel(state: State<'_, AppState>) -> Result<UpdateChannel, String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok(preferences.update_channel.clone())
 }
 
@@ -206,10 +232,12 @@ pub fn set_update_channel(
     channel: UpdateChannel,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.update_channel = channel;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
@@ -219,8 +247,10 @@ pub fn set_update_channel(
 #[tauri::command]
 #[specta::specta]
 pub fn get_sort_preferences(state: State<'_, AppState>) -> Result<(String, String), String> {
-    let preferences_lock = state.preferences.read();
-    let preferences = preferences_lock.as_ref().unwrap();
+    let preferences = state
+        .preferences
+        .read()
+        .map_err(|e| format!("Failed to read preferences: {}", e))?;
     Ok((
         preferences.sort_field.clone(),
         preferences.sort_direction.clone(),
@@ -253,11 +283,13 @@ pub fn set_sort_preferences(
         return Err(format!("Invalid sort_direction: {}", sort_direction));
     }
 
-    let mut preferences_lock = state.preferences.write();
-    let preferences = preferences_lock.as_mut().unwrap();
+    let mut preferences = state
+        .preferences
+        .write()
+        .map_err(|e| format!("Failed to write preferences: {}", e))?;
     preferences.sort_field = sort_field;
     preferences.sort_direction = sort_direction;
-    FileService::write_preferences(preferences).map_err(|e| {
+    FileService::write_preferences(&preferences).map_err(|e| {
         log::error!("Error writing preferences: {}", e);
         e.to_string()
     })?;
