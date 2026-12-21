@@ -1,5 +1,78 @@
 [
   {
+    "version": "1.4.0-rc.1",
+    "preRelease": true,
+    "features": [
+      {
+        "text": "Added sorting by world publication date",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ワールドの公開日による並び替えを追加"
+          }
+        ]
+      },
+      {
+        "text": "Expanded Advanced Search with exclude tags, platform, max capacity, publication date, and last updated filters",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "詳細検索に除外タグ・プラットフォーム・最大人数・公開日・最終更新日フィルターを追加"
+          }
+        ]
+      }
+    ],
+    "fixes": [
+      {
+        "text": "Fixed deep link folder import and toast notifications",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ディープリンクからのフォルダインポートとトースト通知を修正"
+          }
+        ]
+      },
+      {
+        "text": "Fixed an error when deleting non-empty folders",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "ワールドが含まれるフォルダを削除できない問題を修正"
+          }
+        ]
+      }
+    ],
+    "others": [
+      {
+        "text": "Significantly improved overall app performance",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "アプリ全体のパフォーマンスを大幅に改善"
+          }
+        ]
+      },
+      {
+        "text": "Improved folder switching experience",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "フォルダ切替時の表示・操作性を改善"
+          }
+        ]
+      },
+      {
+        "text": "Other minor fixes and improvements",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "その他細かな修正と改善"
+          }
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.3.2",
     "fixes": [
       {
