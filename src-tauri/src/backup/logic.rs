@@ -1,9 +1,7 @@
 use crate::backup::BackupMetaData;
 use crate::services::FileService;
-use crate::FolderModel;
-use crate::WorldModel;
+use crate::{FolderModel, FolderStore, WorldModel, WorldStore};
 use chrono::Utc;
-use log;
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter};
 use std::path::Path;
@@ -11,8 +9,8 @@ use std::sync::RwLock;
 
 pub fn restore_from_backup(
     backup_path: String,
-    worlds: &RwLock<Vec<WorldModel>>,
-    folders: &RwLock<Vec<FolderModel>>,
+    worlds: &RwLock<WorldStore>,
+    folders: &RwLock<FolderStore>,
 ) -> Result<(), String> {
     log::info!("Restoring from backup: {}", backup_path);
     let backup_dir = Path::new(&backup_path);
@@ -41,12 +39,16 @@ pub fn restore_from_backup(
         })?;
 
         worlds_lock.clear();
-        worlds_lock.extend(worlds_data);
+        for world in worlds_data {
+            worlds_lock.insert(world.api_data.world_id.clone(), world);
+        }
         FileService::write_worlds(&worlds_lock).map_err(|e| e.to_string())?;
         log::info!("Restored {} worlds", worlds_lock.len());
 
         folders_lock.clear();
-        folders_lock.extend(folders_data);
+        for folder in folders_data {
+            folders_lock.insert(folder.folder_name.clone(), folder);
+        }
         FileService::write_folders(&folders_lock).map_err(|e| e.to_string())?;
         log::info!("Restored {} folders", folders_lock.len());
     } else {
@@ -59,8 +61,8 @@ pub fn restore_from_backup(
 
 pub fn create_backup(
     backup_path: String,
-    worlds: &RwLock<Vec<WorldModel>>,
-    folders: &RwLock<Vec<FolderModel>>,
+    worlds: &RwLock<WorldStore>,
+    folders: &RwLock<FolderStore>,
 ) -> Result<(), String> {
     log::info!("Creating backup");
 
@@ -85,7 +87,8 @@ pub fn create_backup(
         let worlds_path = backup_folder.join("worlds.json");
         let file = File::create(&worlds_path).map_err(|e| e.to_string())?;
         let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, &*worlds_lock)
+        let worlds_vec: Vec<&WorldModel> = worlds_lock.values().collect();
+        serde_json::to_writer_pretty(writer, &worlds_vec)
             .map_err(|e| format!("Failed to write worlds data: {}", e))?;
         log::info!(
             "Backed up {} worlds to {}",
@@ -96,7 +99,8 @@ pub fn create_backup(
         let folders_path = backup_folder.join("folders.json");
         let file = File::create(&folders_path).map_err(|e| e.to_string())?;
         let writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(writer, &*folders_lock)
+        let folders_vec: Vec<&FolderModel> = folders_lock.values().collect();
+        serde_json::to_writer_pretty(writer, &folders_vec)
             .map_err(|e| format!("Failed to write folders data: {}", e))?;
         log::info!(
             "Backed up {} folders to {}",

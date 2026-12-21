@@ -1,4 +1,5 @@
-use crate::definitions::{FolderModel, WorldApiData, WorldModel};
+use crate::definitions::WorldApiData;
+use crate::{FolderStore, WorldStore};
 use chrono::Utc;
 use hex;
 use hmac::{Hmac, Mac};
@@ -70,8 +71,8 @@ fn verify_hmac(data: &str, provided_hex: &str) -> Result<(), String> {
 
 fn get_worlds(
     name: &str,
-    folders_lock: &RwLock<Vec<FolderModel>>,
-    worlds_lock: &RwLock<Vec<WorldModel>>,
+    folders_lock: &RwLock<FolderStore>,
+    worlds_lock: &RwLock<WorldStore>,
 ) -> Result<Vec<WorldApiData>, String> {
     let folders = folders_lock
         .read()
@@ -81,12 +82,10 @@ fn get_worlds(
         .map_err(|_| "Failed to read worlds".to_string())?;
 
     let mut world_data = Vec::new();
-    for folder in folders.iter() {
-        if folder.folder_name == name {
-            for world_id in &folder.world_ids {
-                if let Some(world) = worlds.iter().find(|w| w.api_data.world_id == *world_id) {
-                    world_data.push(world.api_data.clone());
-                }
+    if let Some(folder) = folders.get(name) {
+        for world_id in &folder.world_ids {
+            if let Some(world) = worlds.get(world_id) {
+                world_data.push(world.api_data.clone());
             }
         }
     }
@@ -150,8 +149,8 @@ async fn post_folder(name: &str, worlds: &[WorldApiData]) -> Result<(String, Str
 /// Share the folder with the remote Worker
 pub async fn share_folder(
     name: &str,
-    folders_lock: &RwLock<Vec<FolderModel>>,
-    worlds_lock: &RwLock<Vec<WorldModel>>,
+    folders_lock: &RwLock<FolderStore>,
+    worlds_lock: &RwLock<WorldStore>,
 ) -> Result<(String, String), String> {
     // 1) Load worlds from the specified folder
     let worlds = get_worlds(name, folders_lock, worlds_lock)

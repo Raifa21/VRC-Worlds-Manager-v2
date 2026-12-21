@@ -2,8 +2,9 @@ use serde::Serialize;
 use std::sync::RwLock;
 
 use crate::{
-    definitions::{FolderModel, Platform, WorldModel},
+    definitions::{Platform, WorldModel},
     services::{FileService, SortingService},
+    FolderStore, WorldStore,
 };
 
 #[derive(Serialize)]
@@ -56,8 +57,8 @@ pub struct ExportService;
 impl ExportService {
     fn get_folders_with_worlds(
         folder_names: Vec<String>,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
         sort_field: String,
         sort_direction: String,
     ) -> Result<Vec<FolderExport>, String> {
@@ -65,14 +66,14 @@ impl ExportService {
 
         let mut folders_to_export: Vec<FolderExport> = Vec::new();
 
-        let worlds_lock = worlds.read().map_err(|e| {
-            log::error!("Failed to acquire read lock for worlds: {}", e);
-            "Failed to acquire read lock for worlds".to_string()
-        })?;
-
+        // Lock order: folders -> worlds
         let folders_lock = folders.read().map_err(|e| {
             log::error!("Failed to acquire read lock for folders: {}", e);
             "Failed to acquire read lock for folders".to_string()
+        })?;
+        let worlds_lock = worlds.read().map_err(|e| {
+            log::error!("Failed to acquire read lock for worlds: {}", e);
+            "Failed to acquire read lock for worlds".to_string()
         })?;
 
         log::info!(
@@ -84,12 +85,17 @@ impl ExportService {
         for folder_name in folder_names {
             log::info!("Processing folder: {}", folder_name);
 
-            // Get all worlds in this folder
-            let mut folder_worlds: Vec<WorldModel> = worlds_lock
-                .iter()
-                .filter(|world| world.user_data.folders.contains(&folder_name))
-                .cloned()
-                .collect();
+            // Get all worlds in this folder in O(|folder|)
+            let mut folder_worlds: Vec<WorldModel> = folders_lock
+                .get(&folder_name)
+                .map(|folder| {
+                    folder
+                        .world_ids
+                        .iter()
+                        .filter_map(|id| worlds_lock.get(id).cloned())
+                        .collect()
+                })
+                .unwrap_or_default();
 
             // Apply sorting based on provided parameters using shared sorting service
             folder_worlds =
@@ -106,8 +112,8 @@ impl ExportService {
 
     pub fn export_to_portal_library_system(
         folder_names: Vec<String>,
-        folders: &RwLock<Vec<FolderModel>>,
-        worlds: &RwLock<Vec<WorldModel>>,
+        folders: &RwLock<FolderStore>,
+        worlds: &RwLock<WorldStore>,
         sort_field: String,
         sort_direction: String,
     ) -> Result<(), String> {
