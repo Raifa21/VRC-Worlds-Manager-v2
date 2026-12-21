@@ -1,13 +1,5 @@
 import { WorldCardPreview } from '@/components/world-card';
-import {
-  useState,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useCallback,
-} from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { useState, useMemo } from 'react';
 import { FolderType, SpecialFolders } from '@/types/folders';
 import { CardSize, WorldDisplayData } from '@/lib/bindings';
 import { useLocalization } from '@/hooks/use-localization';
@@ -35,6 +27,7 @@ import { commands } from '@/lib/bindings';
 import { Badge } from '@/components/ui/badge';
 import { useFolders } from '../../hook/use-folders';
 import { useWorldGrid } from './hook';
+import { useGridVirtualizer } from './use-grid-virtualizer';
 
 interface WorldGridProps {
   worlds: WorldDisplayData[];
@@ -93,113 +86,27 @@ export function WorldGrid({
   const cardW = cardWidths[cardSize];
   const cardH = cardHeights[cardSize];
 
-  const gridRef = useRef<HTMLDivElement>(null);
-  const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
-  const [gridWidth, setGridWidth] = useState<number>(0);
-  const [scrollMargin, setScrollMargin] = useState<number>(0);
+  const { gridRef, columns, scrollMargin, rowVirtualizer } = useGridVirtualizer(
+    {
+      itemCount: worlds.length,
+      cardWidth: cardW,
+      cardHeight: cardH,
+      gap,
+      containerRef,
+    },
+  );
 
-  // Locate the nearest scrollable ancestor (prefers caller-provided containerRef if scrollable)
-  useLayoutEffect(() => {
-    const gridEl = gridRef.current;
-    if (!gridEl) return;
-
-    const isScrollable = (el: HTMLElement) => {
-      const style = window.getComputedStyle(el);
-      return (
-        style.overflowY === 'auto' ||
-        style.overflowY === 'scroll' ||
-        style.overflow === 'auto' ||
-        style.overflow === 'scroll'
-      );
-    };
-
-    let found: HTMLElement | null = null;
-    if (
-      containerRef.current &&
-      containerRef.current !== gridEl &&
-      isScrollable(containerRef.current)
-    ) {
-      found = containerRef.current;
-    } else {
-      let parent = gridEl.parentElement;
-      while (parent) {
-        if (isScrollable(parent)) {
-          found = parent;
-          break;
-        }
-        parent = parent.parentElement;
-      }
-    }
-
-    setScrollElement(found);
-  }, [containerRef]);
-
-  // Keep grid inner width and vertical offset within the scroll container in sync on resize
-  useLayoutEffect(() => {
-    const gridEl = gridRef.current;
-    if (!gridEl) return;
-
-    const updateMetrics = () => {
-      const style = window.getComputedStyle(gridEl);
-      const padX =
-        (parseFloat(style.paddingLeft) || 0) +
-        (parseFloat(style.paddingRight) || 0);
-      const innerWidth = Math.max(0, gridEl.clientWidth - padX);
-      setGridWidth((prev) => (prev === innerWidth ? prev : innerWidth));
-
-      if (scrollElement) {
-        const gridRect = gridEl.getBoundingClientRect();
-        const scrollRect = scrollElement.getBoundingClientRect();
-        const padTop = parseFloat(style.paddingTop) || 0;
-        const nextMargin = Math.max(
-          0,
-          Math.round(
-            gridRect.top - scrollRect.top + scrollElement.scrollTop + padTop,
-          ),
-        );
-        setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
-      }
-    };
-
-    updateMetrics();
-
-    const observer = new ResizeObserver(updateMetrics);
-    observer.observe(gridEl);
-    if (gridEl.parentElement?.previousElementSibling instanceof HTMLElement) {
-      observer.observe(gridEl.parentElement.previousElementSibling);
-    }
-    if (scrollElement) {
-      observer.observe(scrollElement);
-      for (const child of Array.from(scrollElement.children)) {
-        if (child instanceof HTMLElement && child !== gridEl) {
-          observer.observe(child);
-        }
-      }
-    }
-
-    return () => observer.disconnect();
-  }, [scrollElement]);
-
-  const columns = useMemo(() => {
-    if (gridWidth <= 0) return 1;
-    return Math.max(1, Math.floor((gridWidth + gap) / (cardW + gap)));
-  }, [gridWidth, cardW, gap]);
-
-  const rowCount = Math.ceil(worlds.length / columns);
-  const rowEstimate = cardH + gap;
-
-  const rowVirtualizer = useVirtualizer({
-    count: rowCount,
-    getScrollElement: () => scrollElement,
-    estimateSize: useCallback(() => rowEstimate, [rowEstimate]),
-    overscan: 3,
-    scrollMargin,
-  });
-
-  // Re-measure cached row sizes when cardSize changes
-  useEffect(() => {
-    rowVirtualizer.measure();
-  }, [rowVirtualizer, rowEstimate]);
+  // Memoize the find-page badge overlay so React.memo(WorldCardPreview) receives stable references
+  const existsInCollectionOverlay = useMemo(
+    () => (
+      <div className="absolute bottom-2 left-2 z-10">
+        <Badge className="bg-green-100 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-300 cursor-default">
+          {t('world-grid:exists-in-collection')}
+        </Badge>
+      </div>
+    ),
+    [t],
+  );
 
   const selectedWorldSet = useMemo(
     () => new Set(selectedWorlds),
@@ -278,14 +185,9 @@ export function WorldGrid({
                           size={cardSize}
                           world={world}
                           imageOverlay={
-                            <div className="absolute bottom-2 left-2 z-10">
-                              {isFindPage &&
-                                existingWorldIds.has(world.worldId) && (
-                                  <Badge className="bg-green-100 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-300 cursor-default">
-                                    {t('world-grid:exists-in-collection')}
-                                  </Badge>
-                                )}
-                            </div>
+                            isFindPage && existingWorldIds.has(world.worldId)
+                              ? existsInCollectionOverlay
+                              : undefined
                           }
                         />
                         {(isSelectionMode || alwaysShowSelection) && (

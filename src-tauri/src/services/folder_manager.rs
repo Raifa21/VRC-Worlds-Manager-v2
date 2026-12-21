@@ -263,28 +263,10 @@ impl FolderManager {
             .collect();
         Ok(folder_data)
     }
-    /// Returns a unique name for a folder, as a string
-    /// If the passed name is "", the default name "New Folder" is used
-    /// If the folder already exists, we append a number to the name
-    /// When appending, we first check if it is already a numbered folder
-    /// If it is, we increment the number
-    ///
-    /// # Arguments
-    /// * `name` - The name of the new folder
-    /// * `folders` - The list of folders, as a RwLock
-    ///
-    /// # Returns
-    /// The unique folder name
-    ///
-    /// # Errors
-    /// Returns an error if the folders lock is poisoned
+    /// Returns a unique name for a folder given an already-locked folder store.
+    /// If the folder already exists, we append/increment a trailing `(N)` suffix.
     #[must_use]
-    fn increment_folder_name(
-        name: String,
-        folders: &RwLock<FolderStore>,
-    ) -> Result<String, AppError> {
-        let folders_lock = folders.read().map_err(|_| ConcurrencyError::PoisonedLock)?;
-
+    fn increment_folder_name(name: String, folders: &FolderStore) -> String {
         let mut new_name = name.clone();
         let mut base_name = name.clone();
         let mut count = 1;
@@ -301,12 +283,12 @@ impl FolderManager {
             }
         }
         // if not, check if the name already exists
-        while folders_lock.contains_key(&new_name) {
+        while folders.contains_key(&new_name) {
             log::info!("Folder name exists: {}", new_name);
             new_name = format!("{} ({})", base_name, count);
             count += 1;
         }
-        Ok(new_name)
+        new_name
     }
 
     /// Create a new folder, adding it to the list of folders
@@ -323,12 +305,11 @@ impl FolderManager {
     /// Returns an error if the folders lock is poisoned
     #[must_use]
     pub fn create_folder(name: String, folders: &RwLock<FolderStore>) -> Result<String, AppError> {
-        let new_name = FolderManager::increment_folder_name(name, folders)?;
-
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
 
+        let new_name = FolderManager::increment_folder_name(name, &folders_lock);
         let new_folder = FolderModel::new(new_name.clone());
         folders_lock.insert(new_name.clone(), new_folder);
         FileService::write_folders(&folders_lock)?;
@@ -437,17 +418,10 @@ impl FolderManager {
         worlds: &RwLock<WorldStore>,
         preferences: &RwLock<PreferenceModel>,
     ) -> Result<(), AppError> {
+        // Lock order: preferences -> folders -> worlds
         let mut preferences_lock = preferences
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
-
-        if let Some(starred_selector) = &mut preferences_lock.filter_item_selector_starred {
-            if let Some(folder_index) = starred_selector.folder.iter().position(|f| f == &old_name)
-            {
-                starred_selector.folder[folder_index] = new_name.clone();
-            }
-        }
-
         let mut folders_lock = folders
             .write()
             .map_err(|_| ConcurrencyError::PoisonedLock)?;
@@ -456,6 +430,14 @@ impl FolderManager {
         let Some(index) = folders_lock.get_index_of(&old_name) else {
             return Err(EntityError::FolderNotFound(old_name).into());
         };
+
+        if old_name == new_name {
+            return Ok(());
+        }
+
+        if folders_lock.contains_key(&new_name) {
+            return Err(EntityError::DuplicateFolder(new_name).into());
+        }
 
         let mut reordered = folders_lock.clone();
         let (_, mut folder) = reordered.shift_remove_index(index).unwrap();
@@ -475,6 +457,15 @@ impl FolderManager {
             }
         }
         FileService::write_worlds(&worlds_lock)?;
+        drop(worlds_lock);
+
+        if let Some(starred_selector) = &mut preferences_lock.filter_item_selector_starred {
+            if let Some(folder_index) = starred_selector.folder.iter().position(|f| f == &old_name)
+            {
+                starred_selector.folder[folder_index] = new_name;
+                FileService::write_preferences(&preferences_lock)?;
+            }
+        }
         Ok(())
     }
 
@@ -865,32 +856,93 @@ mod tests {
         let name = "Test Folder".to_string();
 
         // Test basic increment
-        let result = FolderManager::increment_folder_name(name.clone(), &state.folders).unwrap();
+        let result =
+            FolderManager::increment_folder_name(name.clone(), &state.folders.read().unwrap());
         assert_eq!(result, "Test Folder");
 
         // Test increment with existing folder
-        let _ = FolderManager::create_folder(name.clone(), &state.folders).unwrap();
-        let result = FolderManager::increment_folder_name(name.clone(), &state.folders).unwrap();
+        state
+            .folders
+            .write()
+            .unwrap()
+            .insert(name.clone(), FolderModel::new(name.clone()));
+        let result = FolderManager::increment_folder_name(name, &state.folders.read().unwrap());
         assert_eq!(result, "Test Folder (1)");
     }
 
     #[test]
     fn test_increment_folder_name_numbered() {
         let state = setup_test_state();
-        let _ = FolderManager::create_folder("Test Folder".to_string(), &state.folders).unwrap();
+        state.folders.write().unwrap().insert(
+            "Test Folder".to_string(),
+            FolderModel::new("Test Folder".to_string()),
+        );
         let name = "Test Folder (1)".to_string();
 
         // Test increment of already numbered folder
-        let result = FolderManager::increment_folder_name(name, &state.folders).unwrap();
+        let result =
+            FolderManager::increment_folder_name(name.clone(), &state.folders.read().unwrap());
         assert_eq!(result, "Test Folder (1)");
 
         // Test increment with existing numbered folder
-        let _ =
-            FolderManager::create_folder("Test Folder (1)".to_string(), &state.folders).unwrap();
-        let result =
-            FolderManager::increment_folder_name("Test Folder (1)".to_string(), &state.folders)
-                .unwrap();
+        state
+            .folders
+            .write()
+            .unwrap()
+            .insert(name.clone(), FolderModel::new(name));
+        let result = FolderManager::increment_folder_name(
+            "Test Folder (1)".to_string(),
+            &state.folders.read().unwrap(),
+        );
         assert_eq!(result, "Test Folder (2)");
+    }
+
+    #[test]
+    fn test_rename_folder_rejects_duplicate_target_without_panic() {
+        let state = setup_test_state();
+        {
+            let mut folders = state.folders.write().unwrap();
+            folders.insert("Alpha".to_string(), FolderModel::new("Alpha".to_string()));
+            folders.insert("Beta".to_string(), FolderModel::new("Beta".to_string()));
+        }
+
+        // Renaming the last folder onto an existing folder must return DuplicateFolder (not panic or overwrite)
+        let err = FolderManager::rename_folder(
+            "Beta".to_string(),
+            "Alpha".to_string(),
+            &state.folders,
+            &state.worlds,
+            &state.preferences,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Entity(EntityError::DuplicateFolder(_))
+        ));
+
+        let folders = state.folders.read().unwrap();
+        assert_eq!(folders.len(), 2);
+        assert!(folders.contains_key("Alpha"));
+        assert!(folders.contains_key("Beta"));
+    }
+
+    #[test]
+    fn test_rename_folder_same_name_is_noop() {
+        let state = setup_test_state();
+        state
+            .folders
+            .write()
+            .unwrap()
+            .insert("Alpha".to_string(), FolderModel::new("Alpha".to_string()));
+
+        let res = FolderManager::rename_folder(
+            "Alpha".to_string(),
+            "Alpha".to_string(),
+            &state.folders,
+            &state.worlds,
+            &state.preferences,
+        );
+        assert!(res.is_ok());
     }
 
     #[test]

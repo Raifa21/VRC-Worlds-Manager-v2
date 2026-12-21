@@ -8,7 +8,7 @@ use log::debug;
 use serde_json;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -74,6 +74,18 @@ impl FileService {
         PathBuf::from(os_string)
     }
 
+    /// Checks if raw bytes are empty or consist solely of null bytes (corrupted)
+    fn is_bytes_corrupted_with_null_bytes(bytes: &[u8]) -> bool {
+        const CHECK_BYTES_LIMIT: usize = 1024;
+
+        if bytes.is_empty() {
+            return true;
+        }
+
+        let check_len = bytes.len().min(CHECK_BYTES_LIMIT);
+        bytes[..check_len].iter().all(|&b| b == 0)
+    }
+
     /// Checks if file content contains only null bytes (corrupted)
     ///
     /// # Arguments
@@ -82,14 +94,7 @@ impl FileService {
     /// # Returns
     /// Returns true if the file is empty or contains only null bytes
     fn is_file_corrupted_with_null_bytes(data: &str) -> bool {
-        const CHECK_BYTES_LIMIT: usize = 1024;
-
-        if data.is_empty() {
-            return true;
-        }
-
-        let check_len = data.len().min(CHECK_BYTES_LIMIT);
-        data.as_bytes()[..check_len].iter().all(|&b| b == 0)
+        Self::is_bytes_corrupted_with_null_bytes(data.as_bytes())
     }
 
     /// Restores a backup file to the primary location
@@ -123,23 +128,33 @@ impl FileService {
     /// # Errors
     /// Returns a FileError if the data could not be written
     fn atomic_write(path: &PathBuf, data: &str) -> Result<(), FileError> {
-        // If the file exists and isn't corrupted, create a backup before overwriting
-        if path.exists() {
-            let should_backup = match fs::read_to_string(path) {
-                Ok(existing) => !Self::is_file_corrupted_with_null_bytes(&existing),
-                Err(_) => false,
-            };
-            if should_backup {
-                let backup_path = Self::get_backup_path(path);
-                if let Err(e) = fs::copy(path, &backup_path) {
-                    log::error!("Failed to create backup at {:?}: {}", backup_path, e);
-                    return Err(FileError::FileWriteError);
+        // If the file exists and isn't corrupted, create a backup before overwriting.
+        // Only inspect up to the first 1024 bytes to avoid reading large files into memory.
+        match fs::File::open(path) {
+            Ok(mut file) => {
+                let mut sample = [0u8; 1024];
+                let bytes_read = file.read(&mut sample).map_err(|e| {
+                    log::error!("Failed to inspect {:?} before backup: {}", path, e);
+                    FileError::FileWriteError
+                })?;
+
+                if !Self::is_bytes_corrupted_with_null_bytes(&sample[..bytes_read]) {
+                    let backup_path = Self::get_backup_path(path);
+                    if let Err(e) = fs::copy(path, &backup_path) {
+                        log::error!("Failed to create backup at {:?}: {}", backup_path, e);
+                        return Err(FileError::FileWriteError);
+                    }
+                } else {
+                    log::warn!(
+                        "Skipping backup of {:?} because existing file is empty or null-corrupted",
+                        path
+                    );
                 }
-            } else {
-                log::warn!(
-                    "Skipping backup of {:?} because existing file is unreadable or corrupted",
-                    path
-                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                log::error!("Failed to open {:?} before backup: {}", path, e);
+                return Err(FileError::FileWriteError);
             }
         }
 

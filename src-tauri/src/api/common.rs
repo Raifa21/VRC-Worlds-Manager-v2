@@ -35,12 +35,11 @@ pub async fn handle_api_response(response: Response, operation: &str) -> Result<
 /// Record a rate limit for an endpoint and calculate backoff
 pub fn record_rate_limit(endpoint: &str) -> u64 {
     let mut store = RATE_LIMIT_STORE.get().write().unwrap();
-    let temp;
-    {
+    let backoff_ms = {
         let data = store.endpoints.entry(endpoint.to_string()).or_default();
 
         data.last_rate_limited = Some(Utc::now());
-        data.consecutive_failures += 1;
+        data.consecutive_failures = data.consecutive_failures.saturating_add(1);
 
         // Calculate new backoff with exponential increase (saturating to prevent overflow)
         let base_backoff: u64 = 600000; // 10 minutes in milliseconds
@@ -52,20 +51,21 @@ pub fn record_rate_limit(endpoint: &str) -> u64 {
             .min(max_backoff);
 
         // Apply equal jitter and persist the jittered value so should_backoff enforces it
-        temp = apply_jitter(backoff);
-        data.current_backoff_ms = temp;
+        let jittered = apply_jitter(backoff);
+        data.current_backoff_ms = jittered;
         log::warn!(
             "Rate limit recorded for {}: {} consecutive failures, backoff: {}ms",
             endpoint,
             data.consecutive_failures,
-            temp
+            jittered
         );
-    }
+        jittered
+    };
 
     // Save to disk
     store.save();
 
-    temp
+    backoff_ms
 }
 
 /// Check if we should wait before making a request
