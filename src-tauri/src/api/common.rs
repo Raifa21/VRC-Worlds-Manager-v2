@@ -9,7 +9,7 @@ use crate::RATE_LIMIT_STORE;
 
 pub const API_BASE_URL: &str = "https://api.vrchat.cloud/api/1";
 
-const USER_AGENT: &str = "VRC Worlds Manager v2 (tauri)/1.3.2 discord:raifa";
+const USER_AGENT: &str = "VRC Worlds Manager v2 (tauri)/1.4.0 discord:raifa";
 
 pub fn get_reqwest_client(cookies: &Arc<Jar>) -> reqwest::Client {
     reqwest::ClientBuilder::new()
@@ -35,38 +35,37 @@ pub async fn handle_api_response(response: Response, operation: &str) -> Result<
 /// Record a rate limit for an endpoint and calculate backoff
 pub fn record_rate_limit(endpoint: &str) -> u64 {
     let mut store = RATE_LIMIT_STORE.get().write().unwrap();
-    let temp;
-    {
+    let backoff_ms = {
         let data = store.endpoints.entry(endpoint.to_string()).or_default();
 
         data.last_rate_limited = Some(Utc::now());
-        data.consecutive_failures += 1;
+        data.consecutive_failures = data.consecutive_failures.saturating_add(1);
 
-        // Calculate new backoff with exponential increase
-        let base_backoff = 600000; // 10 minutes in milliseconds
-        let max_backoff = 3600000; // Max 1 hour
+        // Calculate new backoff with exponential increase (saturating to prevent overflow)
+        let base_backoff: u64 = 600000; // 10 minutes in milliseconds
+        let max_backoff: u64 = 3600000; // Max 1 hour
 
-        // Use equal jitter algorithm for exponential backoff
-        let backoff = if data.consecutive_failures > 0 {
-            base_backoff * (2u64.pow((data.consecutive_failures - 1) as u32))
-        } else {
-            base_backoff
-        };
+        let exponent = data.consecutive_failures.saturating_sub(1);
+        let backoff = base_backoff
+            .saturating_mul(2u64.saturating_pow(exponent))
+            .min(max_backoff);
 
-        data.current_backoff_ms = backoff.min(max_backoff);
-        temp = apply_jitter(data.current_backoff_ms);
+        // Apply equal jitter and persist the jittered value so should_backoff enforces it
+        let jittered = apply_jitter(backoff);
+        data.current_backoff_ms = jittered;
         log::warn!(
             "Rate limit recorded for {}: {} consecutive failures, backoff: {}ms",
             endpoint,
             data.consecutive_failures,
-            temp
+            jittered
         );
-    }
+        jittered
+    };
 
     // Save to disk
     store.save();
 
-    temp
+    backoff_ms
 }
 
 /// Check if we should wait before making a request
@@ -75,7 +74,7 @@ pub fn should_backoff(endpoint: &str) -> Option<u64> {
 
     if let Some(data) = store.endpoints.get(endpoint) {
         if let Some(last_limited) = data.last_rate_limited {
-            let elapsed = (Utc::now() - last_limited).num_milliseconds() as u64;
+            let elapsed = (Utc::now() - last_limited).num_milliseconds().max(0) as u64;
 
             // If we're still in the backoff period
             if elapsed < data.current_backoff_ms {

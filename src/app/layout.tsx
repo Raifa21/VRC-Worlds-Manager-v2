@@ -32,23 +32,23 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body>
-        <DeepLinkProvider>
-          <ThemeProvider
-            attribute="class"
-            defaultTheme="system"
-            enableSystem
-            disableTransitionOnChange
-          >
-            <LocalizationContextProvider>
+        <ThemeProvider
+          attribute="class"
+          defaultTheme="system"
+          enableSystem
+          disableTransitionOnChange
+        >
+          <LocalizationContextProvider>
+            <DeepLinkProvider>
               <UpdateDialogProvider>
                 <PatreonProvider>
                   <main>{children}</main>
                 </PatreonProvider>
               </UpdateDialogProvider>
-            </LocalizationContextProvider>
-          </ThemeProvider>
-          <Toaster richColors />
-        </DeepLinkProvider>
+            </DeepLinkProvider>
+          </LocalizationContextProvider>
+        </ThemeProvider>
+        <Toaster richColors />
       </body>
     </html>
   );

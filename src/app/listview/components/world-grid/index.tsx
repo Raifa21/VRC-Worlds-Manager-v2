@@ -1,5 +1,5 @@
 import { WorldCardPreview } from '@/components/world-card';
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useMemo } from 'react';
 import { FolderType, SpecialFolders } from '@/types/folders';
 import { CardSize, WorldDisplayData } from '@/lib/bindings';
 import { useLocalization } from '@/hooks/use-localization';
@@ -27,6 +27,7 @@ import { commands } from '@/lib/bindings';
 import { Badge } from '@/components/ui/badge';
 import { useFolders } from '../../hook/use-folders';
 import { useWorldGrid } from './hook';
+import { useGridVirtualizer } from './use-grid-virtualizer';
 
 interface WorldGridProps {
   worlds: WorldDisplayData[];
@@ -76,9 +77,41 @@ export function WorldGrid({
     Expanded: 256, // w-64 = 16rem = 256px
     Original: 256, // w-64 = 16rem = 256px
   };
+  const cardHeights: Record<CardSize, number> = {
+    Compact: 128, // h-32 = 8rem = 128px
+    Normal: 192, // h-48 = 12rem = 192px
+    Expanded: 256, // h-64 = 16rem = 256px
+    Original: 176, // h-44 = 11rem = 176px
+  };
   const cardW = cardWidths[cardSize];
+  const cardH = cardHeights[cardSize];
 
-  // Use CSS Grid auto-fill for responsive layout - no manual calculation needed
+  const { gridRef, columns, scrollMargin, rowVirtualizer } = useGridVirtualizer(
+    {
+      itemCount: worlds.length,
+      cardWidth: cardW,
+      cardHeight: cardH,
+      gap,
+      containerRef,
+    },
+  );
+
+  // Memoize the find-page badge overlay so React.memo(WorldCardPreview) receives stable references
+  const existsInCollectionOverlay = useMemo(
+    () => (
+      <div className="absolute bottom-2 left-2 z-10">
+        <Badge className="bg-green-100 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-300 cursor-default">
+          {t('world-grid:exists-in-collection')}
+        </Badge>
+      </div>
+    ),
+    [t],
+  );
+
+  const selectedWorldSet = useMemo(
+    () => new Set(selectedWorlds),
+    [selectedWorlds],
+  );
 
   const [dialogConfig, setDialogConfig] = useState<{
     type: 'remove' | 'hide';
@@ -99,176 +132,195 @@ export function WorldGrid({
     toggleWorld(worldId);
   };
 
+  const virtualRows = rowVirtualizer.getVirtualItems();
+
   return (
-    <div
-      ref={containerRef}
-      className="pt-2 flex-1 overflow-auto p-4 justify-items-center"
-      style={{
-        display: 'grid',
-        gridTemplateColumns: `repeat(auto-fill, minmax(${cardW}px, 1fr))`,
-        gap: `${gap}px`,
-        justifyContent: 'center',
-      }}
-    >
-      {worlds.map((world) => {
-        const isSelected = selectedWorlds.includes(world.worldId);
-        return (
-          <ContextMenu key={world.worldId}>
-            <ContextMenuTrigger asChild>
-              <div
-                id={world.worldId}
-                onClick={() => {
-                  if (disableCardClick) return;
-                  if (isFindPage) {
-                    // Only set dontSaveToLocal on worlds not already in collection
-                    handleOpenWorldDetails(
-                      world.worldId,
-                      !existingWorldIds.has(world.worldId),
-                    );
-                  } else {
-                    // dontSaveToLocal defaults to false when omitted
-                    handleOpenWorldDetails(world.worldId);
-                  }
-                }}
-                className="group relative w-fit h-fit rounded-lg overflow-hidden"
-              >
-                {isSelected && (
-                  <div className="absolute inset-0 rounded-lg border-2 border-primary pointer-events-none z-10" />
-                )}
-                <WorldCardPreview size={cardSize} world={world} />
-                <div className="absolute bottom-[70px] left-2 z-10">
-                  {isFindPage && existingWorldIds.has(world.worldId) && (
-                    <Badge className="bg-green-100 text-green-700 border-green-300 hover:bg-green-100 hover:border-green-300 cursor-default">
-                      {t('world-grid:exists-in-collection')}
-                    </Badge>
-                  )}
-                </div>
-                {(isSelectionMode || alwaysShowSelection) && (
-                  <div className="absolute top-2 left-2 z-10 flex items-center gap-2">
-                    {isSelected ? (
+    <div ref={gridRef} className="pt-2 flex-1 p-4">
+      <div
+        className="relative w-full"
+        style={{
+          height: `${Math.max(0, rowVirtualizer.getTotalSize() - gap)}px`,
+        }}
+      >
+        {virtualRows.map((virtualRow) => {
+          const startIdx = virtualRow.index * columns;
+          const rowWorlds = worlds.slice(startIdx, startIdx + columns);
+          return (
+            <div
+              key={virtualRow.key}
+              className="absolute left-0 top-0 w-full justify-items-center"
+              style={{
+                transform: `translateY(${virtualRow.start - scrollMargin}px)`,
+                display: 'grid',
+                gridTemplateColumns: `repeat(${columns}, minmax(${cardW}px, 1fr))`,
+                gap: `${gap}px`,
+              }}
+            >
+              {rowWorlds.map((world) => {
+                const isSelected = selectedWorldSet.has(world.worldId);
+                return (
+                  <ContextMenu key={world.worldId}>
+                    <ContextMenuTrigger asChild>
                       <div
-                        className="relative w-10 h-10 flex items-center justify-center cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSelect(world.worldId, e);
+                        id={world.worldId}
+                        onClick={() => {
+                          if (disableCardClick) return;
+                          if (isFindPage) {
+                            // Only set dontSaveToLocal on worlds not already in collection
+                            handleOpenWorldDetails(
+                              world.worldId,
+                              !existingWorldIds.has(world.worldId),
+                            );
+                          } else {
+                            // dontSaveToLocal defaults to false when omitted
+                            handleOpenWorldDetails(world.worldId);
+                          }
                         }}
+                        className="group relative w-fit h-fit rounded-lg overflow-hidden"
                       >
-                        <Square className="w-5 h-5 z-10 text-primary" />
-                        <div className="absolute inset-[12px] bg-background rounded" />
-                        <Check className="absolute inset-0 m-auto w-3 h-3 text-primary" />
+                        {isSelected && (
+                          <div className="absolute inset-0 rounded-lg border-2 border-primary pointer-events-none z-10" />
+                        )}
+                        <WorldCardPreview
+                          size={cardSize}
+                          world={world}
+                          imageOverlay={
+                            isFindPage && existingWorldIds.has(world.worldId)
+                              ? existsInCollectionOverlay
+                              : undefined
+                          }
+                        />
+                        {(isSelectionMode || alwaysShowSelection) && (
+                          <div className="absolute top-2 left-2 z-10 flex items-center gap-2">
+                            {isSelected ? (
+                              <div
+                                className="relative w-10 h-10 flex items-center justify-center cursor-pointer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelect(world.worldId, e);
+                                }}
+                              >
+                                <Square className="w-5 h-5 z-10 text-primary" />
+                                <div className="absolute inset-[12px] bg-background rounded" />
+                                <Check className="absolute inset-0 m-auto w-3 h-3 text-primary" />
+                              </div>
+                            ) : (
+                              <div
+                                className="relative w-10 h-10 flex items-center justify-center cursor-pointer"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelect(world.worldId, e);
+                                }}
+                              >
+                                <Square className="w-5 h-5 text-muted-foreground" />
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    ) : (
-                      <div
-                        className="relative w-10 h-10 flex items-center justify-center cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSelect(world.worldId, e);
-                        }}
-                      >
-                        <Square className="w-5 h-5 text-muted-foreground" />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </ContextMenuTrigger>
-            <ContextMenuContent>
-              {isFindPage ? (
-                <>
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      handleOpenFolderDialog(world.worldId);
-                    }}
-                  >
-                    {t('world-grid:add-title')}
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      handleShareWorld(world.worldId, world.name);
-                    }}
-                  >
-                    <Share2 className="w-4 h-4 mr-2" />
-                    {t('world-grid:share-world')}
-                  </ContextMenuItem>
-                </>
-              ) : !isHiddenFolder ? (
-                <>
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      handleOpenFolderDialog(world.worldId);
-                    }}
-                  >
-                    {t('world-grid:move-title')}
-                  </ContextMenuItem>
-                  {!isSpecialFolder && (
-                    <ContextMenuItem
-                      onSelect={(e) => {
-                        handleRemoveFromCurrentFolder(world.worldId);
-                      }}
-                      className="text-destructive"
-                    >
-                      {t('world-grid:remove-title')}
-                    </ContextMenuItem>
-                  )}
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      const worldsToHide =
-                        selectedWorlds.length > 0 &&
-                        selectedWorlds.includes(world.worldId)
-                          ? Array.from(selectedWorlds)
-                          : [world.worldId];
-                      const worldNames = worldsToHide
-                        .map(
-                          (id) =>
-                            worlds.find((w) => w.worldId === id)?.name || '',
-                        )
-                        .filter(Boolean);
-                      handleHideWorld(worldsToHide, worldNames);
-                    }}
-                    className="text-destructive"
-                  >
-                    {t('general:hide-title')}
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      handleShareWorld(world.worldId, world.name);
-                    }}
-                  >
-                    <Share2 className="w-4 h-4 mr-2" />
-                    {t('world-grid:share-world')}
-                  </ContextMenuItem>
-                </>
-              ) : (
-                <>
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      const worldsToRestore =
-                        selectedWorlds.length > 0 &&
-                        selectedWorlds.includes(world.worldId)
-                          ? Array.from(selectedWorlds)
-                          : [world.worldId];
-                      handleRestoreWorld?.(worldsToRestore);
-                    }}
-                  >
-                    {t('world-grid:restore-world')}
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    onSelect={(e) => {
-                      handleShareWorld(world.worldId, world.name);
-                    }}
-                  >
-                    <Share2 className="w-4 h-4 mr-2" />
-                    {t('world-grid:share-world')}
-                  </ContextMenuItem>
-                </>
-              )}
-            </ContextMenuContent>
-          </ContextMenu>
-        );
-      })}
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      {isFindPage ? (
+                        <>
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              handleOpenFolderDialog(world.worldId);
+                            }}
+                          >
+                            {t('world-grid:add-title')}
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              handleShareWorld(world.worldId, world.name);
+                            }}
+                          >
+                            <Share2 className="w-4 h-4 mr-2" />
+                            {t('world-grid:share-world')}
+                          </ContextMenuItem>
+                        </>
+                      ) : !isHiddenFolder ? (
+                        <>
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              handleOpenFolderDialog(world.worldId);
+                            }}
+                          >
+                            {t('world-grid:move-title')}
+                          </ContextMenuItem>
+                          {!isSpecialFolder && (
+                            <ContextMenuItem
+                              onSelect={(e) => {
+                                handleRemoveFromCurrentFolder(world.worldId);
+                              }}
+                              className="text-destructive"
+                            >
+                              {t('world-grid:remove-title')}
+                            </ContextMenuItem>
+                          )}
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              const worldsToHide =
+                                selectedWorlds.length > 0 &&
+                                selectedWorldSet.has(world.worldId)
+                                  ? Array.from(selectedWorlds)
+                                  : [world.worldId];
+                              const worldNames = worldsToHide
+                                .map(
+                                  (id) =>
+                                    worlds.find((w) => w.worldId === id)
+                                      ?.name || '',
+                                )
+                                .filter(Boolean);
+                              handleHideWorld(worldsToHide, worldNames);
+                            }}
+                            className="text-destructive"
+                          >
+                            {t('general:hide-title')}
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              handleShareWorld(world.worldId, world.name);
+                            }}
+                          >
+                            <Share2 className="w-4 h-4 mr-2" />
+                            {t('world-grid:share-world')}
+                          </ContextMenuItem>
+                        </>
+                      ) : (
+                        <>
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              const worldsToRestore =
+                                selectedWorlds.length > 0 &&
+                                selectedWorldSet.has(world.worldId)
+                                  ? Array.from(selectedWorlds)
+                                  : [world.worldId];
+                              handleRestoreWorld?.(worldsToRestore);
+                            }}
+                          >
+                            {t('world-grid:restore-world')}
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem
+                            onSelect={(e) => {
+                              handleShareWorld(world.worldId, world.name);
+                            }}
+                          >
+                            <Share2 className="w-4 h-4 mr-2" />
+                            {t('world-grid:share-world')}
+                          </ContextMenuItem>
+                        </>
+                      )}
+                    </ContextMenuContent>
+                  </ContextMenu>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
 
       {/* Portaled AlertDialogs */}
       <Portal.Root>

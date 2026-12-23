@@ -35,16 +35,22 @@ impl CancellableTask {
             let mut status = cloned_status.lock().await;
             let mut error = cloned_error.lock().await;
 
-            if let Ok(result) = result {
-                if result.is_ok() {
+            match result {
+                Ok(Ok(())) => {
                     *status = TaskStatus::Completed;
-                } else {
-                    *status = TaskStatus::Failed;
-                    *error = Some(result.unwrap_err());
                 }
-            } else {
-                *status = TaskStatus::Cancelled;
-            };
+                Ok(Err(err)) => {
+                    *status = TaskStatus::Failed;
+                    *error = Some(err);
+                }
+                Err(join_err) if join_err.is_cancelled() => {
+                    *status = TaskStatus::Cancelled;
+                }
+                Err(join_err) => {
+                    *status = TaskStatus::Failed;
+                    *error = Some(format!("Task panicked: {}", join_err));
+                }
+            }
 
             if let Some(app_handle) = app_handle {
                 if let Err(e) = TaskStatusChanged::new(id, *status).emit(&app_handle) {

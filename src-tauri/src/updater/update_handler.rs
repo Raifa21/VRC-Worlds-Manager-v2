@@ -122,7 +122,7 @@ impl UpdateHandler {
                     },
                     || {
                         log::info!("Update download completed");
-                        if let Err(e) = UpdateProgress::new(100f32).emit(&self.app_handle) {
+                        if let Err(e) = UpdateProgress::new(1.0f32).emit(&self.app_handle) {
                             log::error!("Failed to emit update progress: {:?}", e);
                         }
                     },

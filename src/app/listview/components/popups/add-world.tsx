@@ -229,6 +229,7 @@ export function AddWorldPopup({ onClose, currentFolder }: AddWorldPopupProps) {
                       folders: [],
                       tags: previewWorld.tags || [],
                       capacity: previewWorld.capacity,
+                      publicationDate: previewWorld.publicationDate ?? null,
                     }}
                   />
                   <div className="flex flex-col gap-4">

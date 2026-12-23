@@ -78,21 +78,21 @@ async fn test_exponential_backoff() {
 
     let endpoint = "test_exponential_backoff";
 
-    // Record first rate limit
+    // Record first rate limit (equal jitter in [base/2, base])
     let first_backoff = record_rate_limit(endpoint);
-    assert_eq!(first_backoff, 600000); // First backoff should be the base value (10 minutes)
+    assert!((300000..=600000).contains(&first_backoff));
 
-    // Record second rate limit
+    // Record second rate limit (20 minutes)
     let second_backoff = record_rate_limit(endpoint);
-    assert_eq!(second_backoff, 1200000); // Second should be doubled (20 minutes)
+    assert!((600000..=1200000).contains(&second_backoff));
 
-    // Record third rate limit
+    // Record third rate limit (40 minutes)
     let third_backoff = record_rate_limit(endpoint);
-    assert_eq!(third_backoff, 2400000); // Third should be doubled again (40 minutes)
+    assert!((1200000..=2400000).contains(&third_backoff));
 
-    // Record fourth rate limit - should cap at 1 hour
+    // Record fourth rate limit - should cap at 1 hour (3600000 ms)
     let fourth_backoff = record_rate_limit(endpoint);
-    assert_eq!(fourth_backoff, 3600000); // Should cap at 1 hour (3600000 ms)
+    assert!((1800000..=3600000).contains(&fourth_backoff));
 
     // Clean up
     reset_backoff(endpoint);

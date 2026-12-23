@@ -17,21 +17,16 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useSelectedWorldsStore } from '../hook/use-selected-worlds';
-import { useRef, useEffect } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { usePopupStore } from '../hook/usePopups/store';
 import { useFolders } from '../hook/use-folders';
 import { Badge } from '@/components/ui/badge';
 import { FolderType } from '@/types/folders';
-import { useWorldFiltersStore } from '../hook/use-filters';
-
-type SortField =
-  | 'name'
-  | 'authorName'
-  | 'visits'
-  | 'favorites'
-  | 'capacity'
-  | 'dateAdded'
-  | 'lastUpdated';
+import {
+  PLATFORM_LABELS,
+  SortField,
+  useWorldFiltersStore,
+} from '../hook/use-filters';
 
 interface SearchBarProps {
   currentFolder: FolderType;
@@ -50,8 +45,24 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
     setAuthorFilter,
     tagFilters,
     setTagFilters,
+    excludeTagFilters,
+    setExcludeTagFilters,
     folderFilters,
     setFolderFilters,
+    platformFilters,
+    setPlatformFilters,
+    minCapacity,
+    setMinCapacity,
+    maxCapacity,
+    setMaxCapacity,
+    publicationDateFrom,
+    setPublicationDateFrom,
+    publicationDateTo,
+    setPublicationDateTo,
+    lastUpdatedFrom,
+    setLastUpdatedFrom,
+    lastUpdatedTo,
+    setLastUpdatedTo,
     memoTextFilter,
     setMemoTextFilter,
     clearFilters,
@@ -65,6 +76,26 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
   const clearRef = useRef<HTMLButtonElement>(null);
   const wrapFolders = false; // behavior retained but state managed internally no-op
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [localSearch, setLocalSearch] = useState(searchQuery);
+  const lastCommittedSearchRef = useRef(searchQuery);
+
+  // Sync local input only when searchQuery changes externally (e.g. Clear All)
+  useEffect(() => {
+    if (searchQuery !== lastCommittedSearchRef.current) {
+      lastCommittedSearchRef.current = searchQuery;
+      setLocalSearch(searchQuery);
+    }
+  }, [searchQuery]);
+
+  // Debounce search query propagation to avoid running filters on every rapid keystroke
+  useEffect(() => {
+    if (localSearch === searchQuery) return;
+    const timer = setTimeout(() => {
+      lastCommittedSearchRef.current = localSearch;
+      setSearchQuery(localSearch);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [localSearch, searchQuery, setSearchQuery]);
 
   const setPopup = usePopupStore((state) => state.setPopup);
 
@@ -108,8 +139,8 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
                 ref={searchInputRef}
                 type="text"
                 placeholder={t('world-grid:search-placeholder')}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                value={localSearch}
+                onChange={(e) => setLocalSearch(e.target.value)}
                 className="h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:ring-2 focus:ring-ring focus:ring-offset-2 pr-10"
               />
 
@@ -151,6 +182,9 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
               <SelectItem value="lastUpdated">
                 {t('world-grid:sort-last-updated')}
               </SelectItem>
+              <SelectItem value="publicationDate">
+                {t('world-grid:sort-publication-date')}
+              </SelectItem>
             </SelectContent>
           </Select>
           <Button
@@ -190,7 +224,15 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
       {/* Filter Section */}
       {authorFilter ||
       tagFilters.length > 0 ||
+      excludeTagFilters.length > 0 ||
       folderFilters.length > 0 ||
+      platformFilters.length > 0 ||
+      minCapacity !== null ||
+      maxCapacity !== null ||
+      publicationDateFrom ||
+      publicationDateTo ||
+      lastUpdatedFrom ||
+      lastUpdatedTo ||
       memoTextFilter ? (
         <div className="px-4 pb-2 border-b bg-muted/50">
           {/* Header: Filters title + Clear All */}
@@ -431,9 +473,147 @@ export function SearchBar({ currentFolder }: SearchBarProps) {
                 })()}
               </div>
             )}
+
+            {/* EXCLUDE TAGS */}
+            {excludeTagFilters.length > 0 && (
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:exclude-tags')}:
+                </span>
+                {excludeTagFilters.map((tag) => (
+                  <Badge
+                    key={tag}
+                    variant="secondary"
+                    className="flex items-center gap-1"
+                  >
+                    <span className="max-w-[100px] truncate" title={tag}>
+                      {tag}
+                    </span>
+                    <X
+                      className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                      onClick={() =>
+                        setExcludeTagFilters(
+                          excludeTagFilters.filter((tItem) => tItem !== tag),
+                        )
+                      }
+                    />
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {/* PLATFORMS */}
+            {platformFilters.length > 0 && (
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs text-muted-foreground">
+                  {t('advanced-search:platform')}:
+                </span>
+                {platformFilters.map((platform) => (
+                  <Badge
+                    key={platform}
+                    variant="secondary"
+                    className="flex items-center gap-1"
+                  >
+                    <span>{PLATFORM_LABELS[platform] ?? platform}</span>
+                    <X
+                      className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+                      onClick={() =>
+                        setPlatformFilters(
+                          platformFilters.filter((p) => p !== platform),
+                        )
+                      }
+                    />
+                  </Badge>
+                ))}
+              </div>
+            )}
+
+            {/* CAPACITY */}
+            {(minCapacity !== null || maxCapacity !== null) && (
+              <RangeFilterBadge
+                label={t('advanced-search:capacity')}
+                text={
+                  minCapacity !== null && maxCapacity !== null
+                    ? minCapacity === maxCapacity
+                      ? `${minCapacity}`
+                      : `${minCapacity} – ${maxCapacity}`
+                    : minCapacity !== null
+                      ? t('advanced-search:capacity-min', minCapacity)
+                      : t('advanced-search:capacity-max', maxCapacity)
+                }
+                onClear={() => {
+                  setMinCapacity(null);
+                  setMaxCapacity(null);
+                }}
+              />
+            )}
+
+            {/* PUBLICATION DATE */}
+            {(publicationDateFrom || publicationDateTo) && (
+              <RangeFilterBadge
+                label={t('advanced-search:publication-date')}
+                text={formatDateRangeBadge(
+                  publicationDateFrom,
+                  publicationDateTo,
+                  t,
+                )}
+                onClear={() => {
+                  setPublicationDateFrom('');
+                  setPublicationDateTo('');
+                }}
+              />
+            )}
+
+            {/* LAST UPDATED */}
+            {(lastUpdatedFrom || lastUpdatedTo) && (
+              <RangeFilterBadge
+                label={t('advanced-search:last-updated')}
+                text={formatDateRangeBadge(lastUpdatedFrom, lastUpdatedTo, t)}
+                onClear={() => {
+                  setLastUpdatedFrom('');
+                  setLastUpdatedTo('');
+                }}
+              />
+            )}
           </div>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function formatDateRangeBadge(
+  from: string,
+  to: string,
+  t: (key: string, ...args: any[]) => string,
+): string {
+  if (from && to) {
+    return from === to ? from : `${from} – ${to}`;
+  }
+  return from
+    ? t('advanced-search:date-from', from)
+    : t('advanced-search:date-to', to);
+}
+
+function RangeFilterBadge({
+  label,
+  text,
+  onClear,
+}: {
+  label: string;
+  text: string;
+  onClear: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2 shrink-0">
+      <span className="text-xs text-muted-foreground">{label}:</span>
+      <Badge variant="secondary" className="flex items-center gap-1">
+        <span>{text}</span>
+        <X
+          className="h-3 w-3 cursor-pointer hover:bg-muted-foreground/20 rounded-full"
+          onClick={onClear}
+        />
+      </Badge>
     </div>
   );
 }

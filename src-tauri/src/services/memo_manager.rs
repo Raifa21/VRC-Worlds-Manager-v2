@@ -11,6 +11,13 @@ pub struct MemoManager {
 }
 
 impl MemoManager {
+    pub fn empty() -> Self {
+        Self {
+            path: PathBuf::new(),
+            memo: HashMap::new(),
+        }
+    }
+
     pub fn load(path: PathBuf) -> Result<Self, String> {
         if !path.exists() {
             return Ok(Self {
@@ -28,6 +35,9 @@ impl MemoManager {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        if self.path.as_os_str().is_empty() {
+            return Err("Memo storage path is not initialized".to_string());
+        }
         let file = File::create(&self.path).map_err(|e| e.to_string())?;
         let writer = BufWriter::new(file);
         serde_json::to_writer_pretty(writer, &self.memo).map_err(|e| e.to_string())?;
@@ -58,5 +68,18 @@ impl MemoManager {
             .collect();
 
         results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MemoManager;
+
+    #[test]
+    fn empty_memo_manager_refuses_to_save_without_path() {
+        let mut manager = MemoManager::empty();
+        manager.set_memo("wrld_123", "hello");
+        let err = manager.save().unwrap_err();
+        assert!(err.contains("not initialized"));
     }
 }

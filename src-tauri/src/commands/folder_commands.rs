@@ -1,13 +1,18 @@
 use crate::definitions::{WorldApiData, WorldDisplayData, WorldModel};
 use crate::services::folder_manager::{FolderData, FolderManager};
 use crate::services::share_service;
-use crate::{FOLDERS, PREFERENCES, WORLDS};
+use crate::AppState;
 use std::collections::HashSet;
+use tauri::State;
 
 #[tauri::command]
 #[specta::specta]
-pub async fn add_world_to_folder(folder_name: String, world_id: String) -> Result<(), String> {
-    match FolderManager::add_world_to_folder(folder_name, world_id, FOLDERS.get(), WORLDS.get()) {
+pub async fn add_world_to_folder(
+    folder_name: String,
+    world_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    match FolderManager::add_world_to_folder(folder_name, world_id, &state.folders, &state.worlds) {
         Ok(_) => Ok(()),
         Err(e) => {
             log::error!("Error adding world to folder: {}", e);
@@ -18,12 +23,33 @@ pub async fn add_world_to_folder(folder_name: String, world_id: String) -> Resul
 
 #[tauri::command]
 #[specta::specta]
-pub async fn remove_world_from_folder(folder_name: String, world_id: String) -> Result<(), String> {
+pub async fn add_worlds_to_folder(
+    folder_name: String,
+    world_ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    match FolderManager::add_worlds_to_folder(folder_name, world_ids, &state.folders, &state.worlds)
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            log::error!("Error adding worlds to folder: {}", e);
+            Err(e.to_string())
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_world_from_folder(
+    folder_name: String,
+    world_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     match FolderManager::remove_world_from_folder(
         folder_name,
         world_id,
-        FOLDERS.get(),
-        WORLDS.get(),
+        &state.folders,
+        &state.worlds,
     ) {
         Ok(_) => Ok(()),
         Err(e) => {
@@ -35,8 +61,8 @@ pub async fn remove_world_from_folder(folder_name: String, world_id: String) -> 
 
 #[tauri::command]
 #[specta::specta]
-pub async fn hide_world(world_id: String) -> Result<(), String> {
-    match FolderManager::hide_world(world_id, FOLDERS.get(), WORLDS.get()) {
+pub async fn hide_world(world_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    match FolderManager::hide_world(world_id, &state.folders, &state.worlds) {
         Ok(_) => Ok(()),
         Err(e) => {
             log::error!("Error hiding world: {}", e);
@@ -47,8 +73,8 @@ pub async fn hide_world(world_id: String) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn unhide_world(world_id: String) -> Result<(), String> {
-    match FolderManager::unhide_world(world_id, FOLDERS.get(), WORLDS.get()) {
+pub async fn unhide_world(world_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    match FolderManager::unhide_world(world_id, &state.folders, &state.worlds) {
         Ok(_) => Ok(()),
         Err(e) => {
             log::error!("Error unhiding world: {}", e);
@@ -59,8 +85,8 @@ pub async fn unhide_world(world_id: String) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_folders() -> Result<Vec<FolderData>, String> {
-    FolderManager::get_folders(FOLDERS.get()).map_err(|e| {
+pub async fn get_folders(state: State<'_, AppState>) -> Result<Vec<FolderData>, String> {
+    FolderManager::get_folders(&state.folders).map_err(|e| {
         log::error!("Error getting folders: {}", e);
         e.to_string()
     })
@@ -68,17 +94,18 @@ pub async fn get_folders() -> Result<Vec<FolderData>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn create_folder(name: String) -> Result<String, String> {
+pub async fn create_folder(name: String, state: State<'_, AppState>) -> Result<String, String> {
     log::info!("Creating folder: {}", name);
-    FolderManager::create_folder(name, FOLDERS.get()).map_err(|e| {
+    FolderManager::create_folder(name, &state.folders).map_err(|e| {
         log::error!("Error creating folder: {}", e);
         e.to_string()
     })
 }
+
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_folder(name: String) -> Result<(), String> {
-    FolderManager::delete_folder(name, FOLDERS.get(), WORLDS.get()).map_err(|e| {
+pub async fn delete_folder(name: String, state: State<'_, AppState>) -> Result<(), String> {
+    FolderManager::delete_folder(name, &state.folders, &state.worlds).map_err(|e| {
         log::error!("Error deleting folder: {}", e);
         e.to_string()
     })
@@ -86,8 +113,12 @@ pub async fn delete_folder(name: String) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn move_folder(folder_name: String, new_index: usize) -> Result<(), String> {
-    FolderManager::move_folder(folder_name, new_index, FOLDERS.get()).map_err(|e| {
+pub async fn move_folder(
+    folder_name: String,
+    new_index: usize,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    FolderManager::move_folder(folder_name, new_index, &state.folders).map_err(|e| {
         log::error!("Error moving folder: {}", e);
         e.to_string()
     })
@@ -95,13 +126,17 @@ pub async fn move_folder(folder_name: String, new_index: usize) -> Result<(), St
 
 #[tauri::command]
 #[specta::specta]
-pub async fn rename_folder(old_name: String, new_name: String) -> Result<(), String> {
+pub async fn rename_folder(
+    old_name: String,
+    new_name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     FolderManager::rename_folder(
         old_name,
         new_name,
-        FOLDERS.get(),
-        WORLDS.get(),
-        PREFERENCES.get(),
+        &state.folders,
+        &state.worlds,
+        &state.preferences,
     )
     .map_err(|e| {
         log::error!("Error renaming folder: {}", e);
@@ -111,8 +146,11 @@ pub async fn rename_folder(old_name: String, new_name: String) -> Result<(), Str
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_worlds(folder_name: String) -> Result<Vec<WorldDisplayData>, String> {
-    FolderManager::get_worlds(folder_name, FOLDERS.get(), WORLDS.get()).map_err(|e| {
+pub async fn get_worlds(
+    folder_name: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<WorldDisplayData>, String> {
+    FolderManager::get_worlds(folder_name, &state.folders, &state.worlds).map_err(|e| {
         log::error!("Error getting worlds: {}", e);
         e.to_string()
     })
@@ -120,8 +158,8 @@ pub async fn get_worlds(folder_name: String) -> Result<Vec<WorldDisplayData>, St
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_all_worlds() -> Result<Vec<WorldDisplayData>, String> {
-    FolderManager::get_all_worlds(WORLDS.get()).map_err(|e| {
+pub async fn get_all_worlds(state: State<'_, AppState>) -> Result<Vec<WorldDisplayData>, String> {
+    FolderManager::get_all_worlds(&state.worlds).map_err(|e| {
         log::error!("Error getting all worlds: {}", e);
         e.to_string()
     })
@@ -129,8 +167,10 @@ pub async fn get_all_worlds() -> Result<Vec<WorldDisplayData>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_unclassified_worlds() -> Result<Vec<WorldDisplayData>, String> {
-    FolderManager::get_unclassified_worlds(WORLDS.get()).map_err(|e| {
+pub async fn get_unclassified_worlds(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorldDisplayData>, String> {
+    FolderManager::get_unclassified_worlds(&state.worlds).map_err(|e| {
         log::error!("Error getting unclassified worlds: {}", e);
         e.to_string()
     })
@@ -138,8 +178,10 @@ pub async fn get_unclassified_worlds() -> Result<Vec<WorldDisplayData>, String> 
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_hidden_worlds() -> Result<Vec<WorldDisplayData>, String> {
-    FolderManager::get_hidden_worlds(WORLDS.get()).map_err(|e| {
+pub async fn get_hidden_worlds(
+    state: State<'_, AppState>,
+) -> Result<Vec<WorldDisplayData>, String> {
+    FolderManager::get_hidden_worlds(&state.worlds).map_err(|e| {
         log::error!("Error getting hidden worlds: {}", e);
         e.to_string()
     })
@@ -147,8 +189,8 @@ pub async fn get_hidden_worlds() -> Result<Vec<WorldDisplayData>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_tags_by_count() -> Result<Vec<String>, String> {
-    FolderManager::get_tags_by_count(WORLDS.get()).map_err(|e| {
+pub async fn get_tags_by_count(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    FolderManager::get_tags_by_count(&state.worlds).map_err(|e| {
         log::error!("Error getting tags by count: {}", e);
         e.to_string()
     })
@@ -156,8 +198,8 @@ pub async fn get_tags_by_count() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_authors_by_count() -> Result<Vec<String>, String> {
-    FolderManager::get_authors_by_count(WORLDS.get()).map_err(|e| {
+pub async fn get_authors_by_count(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    FolderManager::get_authors_by_count(&state.worlds).map_err(|e| {
         log::error!("Error getting authors by count: {}", e);
         e.to_string()
     })
@@ -165,8 +207,8 @@ pub async fn get_authors_by_count() -> Result<Vec<String>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_world(world_id: String) -> Result<(), String> {
-    FolderManager::delete_world(world_id, FOLDERS.get(), WORLDS.get()).map_err(|e| {
+pub async fn delete_world(world_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    FolderManager::delete_world(world_id, &state.folders, &state.worlds).map_err(|e| {
         log::error!("Error deleting world: {}", e);
         e.to_string()
     })
@@ -174,8 +216,11 @@ pub async fn delete_world(world_id: String) -> Result<(), String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_folders_for_world(world_id: String) -> Result<Vec<String>, String> {
-    FolderManager::get_folders_for_world(world_id, WORLDS.get()).map_err(|e| {
+pub async fn get_folders_for_world(
+    world_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    FolderManager::get_folders_for_world(world_id, &state.worlds).map_err(|e| {
         log::error!("Error getting folders for world: {}", e);
         e.to_string()
     })
@@ -183,8 +228,11 @@ pub async fn get_folders_for_world(world_id: String) -> Result<Vec<String>, Stri
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_custom_tags(world_id: String) -> Result<Vec<String>, String> {
-    FolderManager::get_custom_tags(world_id, WORLDS.get()).map_err(|e| {
+pub async fn get_custom_tags(
+    world_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    FolderManager::get_custom_tags(world_id, &state.worlds).map_err(|e| {
         log::error!("Error getting custom tags: {}", e);
         e.to_string()
     })
@@ -192,8 +240,12 @@ pub async fn get_custom_tags(world_id: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn set_custom_tags(world_id: String, tags: Vec<String>) -> Result<Vec<String>, String> {
-    FolderManager::set_custom_tags(world_id, tags, WORLDS.get()).map_err(|e| {
+pub async fn set_custom_tags(
+    world_id: String,
+    tags: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    FolderManager::set_custom_tags(world_id, tags, &state.worlds).map_err(|e| {
         log::error!("Error saving custom tags: {}", e);
         e.to_string()
     })
@@ -201,9 +253,12 @@ pub async fn set_custom_tags(world_id: String, tags: Vec<String>) -> Result<Vec<
 
 #[tauri::command]
 #[specta::specta]
-pub async fn share_folder(folder_name: String) -> Result<String, String> {
+pub async fn share_folder(
+    folder_name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     let result: Result<(String, String), String> =
-        share_service::share_folder(&folder_name, FOLDERS.get(), WORLDS.get())
+        share_service::share_folder(&folder_name, &state.folders, &state.worlds)
             .await
             .map_err(|e| {
                 log::error!("Error sharing folder: {}", e);
@@ -215,7 +270,7 @@ pub async fn share_folder(folder_name: String) -> Result<String, String> {
     };
     FolderManager::set_folder_share(
         folder_name.clone(),
-        FOLDERS.get(),
+        &state.folders,
         share_id.clone(),
         ts.clone(),
     )
@@ -228,34 +283,23 @@ pub async fn share_folder(folder_name: String) -> Result<String, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn update_folder_share(folder_name: String) -> Result<Option<String>, String> {
-    let result: Result<Option<String>, String> =
-        FolderManager::update_folder_share(folder_name, FOLDERS.get()).map_err(|e| {
-            log::error!("Error updating folder share: {}", e);
-            e.to_string()
-        });
-    result
+pub async fn update_folder_share(
+    folder_name: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    FolderManager::update_folder_share(folder_name, &state.folders).map_err(|e| {
+        log::error!("Error updating folder share: {}", e);
+        e.to_string()
+    })
 }
 
 #[tauri::command]
 #[specta::specta]
 /// Downloads a shared folder and adds its worlds to the local database.
-///
-/// This function attempts to download a folder using the provided `share_id`, creates the folder locally,
-/// adds the worlds from the shared folder to the local world list, and then adds all non-hidden worlds to the new folder.
-/// Worlds that are already hidden are not added to the folder and are returned for further handling.
-///
-/// # Arguments
-///
-/// * `share_id` - The identifier of the shared folder to download.
-///
-/// # Returns
-///
-/// `Ok((String, Vec<String>))`: A tuple containing the new folder name and a vector of world IDs that were hidden and not added to the folder.
-///
-/// # Errors
-/// Returns an error string if any operation fails, such as downloading the folder, creating the folder, adding worlds, or retrieving hidden worlds.
-pub async fn download_folder(share_id: String) -> Result<(String, Vec<WorldDisplayData>), String> {
+pub async fn download_folder(
+    share_id: String,
+    state: State<'_, AppState>,
+) -> Result<(String, Vec<WorldDisplayData>), String> {
     // Download the folder and its worlds
     let result: Result<(String, Vec<WorldApiData>), String> =
         share_service::download_folder(&share_id)
@@ -270,7 +314,7 @@ pub async fn download_folder(share_id: String) -> Result<(String, Vec<WorldDispl
     };
 
     // Get hidden world IDs before adding new worlds
-    let already_hidden = FolderManager::get_hidden_worlds(WORLDS.get()).map_err(|e| {
+    let already_hidden = FolderManager::get_hidden_worlds(&state.worlds).map_err(|e| {
         log::error!("Error getting hidden worlds: {}", e);
         e.to_string()
     })?;
@@ -282,31 +326,33 @@ pub async fn download_folder(share_id: String) -> Result<(String, Vec<WorldDispl
         .partition(|world| !hidden_ids.contains(&world.world_id));
 
     // Add all worlds to the database in one go
-    FolderManager::add_worlds(WORLDS.get(), non_hidden_worlds.clone()).map_err(|e| {
+    let non_hidden_ids: Vec<String> = non_hidden_worlds
+        .iter()
+        .map(|w| w.world_id.clone())
+        .collect();
+    FolderManager::add_worlds(&state.worlds, non_hidden_worlds).map_err(|e| {
         log::error!("Error adding worlds: {}", e);
         e.to_string()
     })?;
 
     // Create the folder
     let new_folder_name =
-        FolderManager::create_folder(folder_name, FOLDERS.get()).map_err(|e| {
+        FolderManager::create_folder(folder_name, &state.folders).map_err(|e| {
             log::error!("Error creating folder: {}", e);
             e.to_string()
         })?;
 
-    // Add only non-hidden worlds to the folder
-    for world in non_hidden_worlds.iter() {
-        FolderManager::add_world_to_folder(
-            new_folder_name.clone(),
-            world.world_id.clone(),
-            FOLDERS.get(),
-            WORLDS.get(),
-        )
-        .map_err(|e| {
-            log::error!("Error adding world to folder: {}", e);
-            e.to_string()
-        })?;
-    }
+    // Add all non-hidden worlds to the folder in a single batch write
+    FolderManager::add_worlds_to_folder(
+        new_folder_name.clone(),
+        non_hidden_ids,
+        &state.folders,
+        &state.worlds,
+    )
+    .map_err(|e| {
+        log::error!("Error adding worlds to folder: {}", e);
+        e.to_string()
+    })?;
 
     // Convert hidden worlds to display data
     let hidden_worlds: Vec<WorldDisplayData> = hidden_worlds
