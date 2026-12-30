@@ -337,7 +337,7 @@ export function useWorldFilters(worlds: WorldDisplayData[]) {
       nameRomaji: toRomaji(world.name).toLowerCase(),
       authorRomaji: toRomaji(world.authorName).toLowerCase(),
       tagsLower: new Set((world.tags ?? []).map((tag) => tag.toLowerCase())),
-      foldersLower: new Set(world.folders.map((f) => f.toLowerCase())),
+      foldersLower: new Set((world.folders ?? []).map((f) => f.toLowerCase())),
       publicationDateSlice: world.publicationDate
         ? world.publicationDate.slice(0, 10)
         : '',

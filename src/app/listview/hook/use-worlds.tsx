@@ -5,6 +5,7 @@ import { error, info } from '@tauri-apps/plugin-log';
 import { useEffect } from 'react';
 import { useLocalization } from '@/hooks/use-localization';
 import { toast } from 'sonner';
+import { mutate } from 'swr';
 
 type FolderKey = string;
 
@@ -122,17 +123,34 @@ export const useWorldsStore = create<WorldsStoreState>((set, get) => ({
 
     // Only call addWorldToFolder command for user folders
     if (isUserFolder(folder)) {
-      await commands.addWorldToFolder(folder as string, worldId);
+      const addRes = await commands.addWorldToFolder(folder as string, worldId);
+      if (addRes.status === 'error') throw new Error(addRes.error);
     }
 
-    // optimistic update: append if not exists
+    const displayWorld: WorldDisplayData = {
+      worldId: res.data.worldId,
+      name: res.data.name,
+      thumbnailUrl: res.data.thumbnailUrl,
+      authorName: res.data.authorName,
+      favorites: res.data.favorites,
+      lastUpdated: res.data.lastUpdated,
+      visits: res.data.visits,
+      dateAdded: new Date().toISOString(),
+      platform: res.data.platform,
+      folders: isUserFolder(folder) ? [folder as string] : [],
+      tags: res.data.tags ?? [],
+      capacity: res.data.capacity,
+      publicationDate: res.data.publicationDate ?? null,
+    };
+
+    // optimistic update: prepend if not exists
     set((s) => {
       const entry = s.byKey[key] ?? { worlds: [], isLoading: false };
       const exists = entry.worlds.some((w) => w.worldId === worldId);
-      const next = exists ? entry.worlds : [res.data, ...entry.worlds];
+      const next = exists ? entry.worlds : [displayWorld, ...entry.worlds];
       return {
         byKey: { ...s.byKey, [key]: { ...entry, worlds: next } },
-      } as any;
+      };
     });
   },
   async getAllWorlds() {
@@ -173,9 +191,10 @@ export function useWorlds(folder: FolderType) {
   const addWorld = async (worldId: string) => {
     try {
       await addWorldToFolder(folder, worldId);
-      // For special folders, refresh to get the updated data from backend
-      if (!isUserFolder(folder)) {
-        await refresh();
+      // Refresh from backend so authoritative WorldDisplayData (folders, dateAdded) is synced
+      await refresh();
+      if (isUserFolder(folder)) {
+        mutate('folders');
       }
       toast(t('listview-page:world-added-title'), {
         description: t('listview-page:world-added-description'),
