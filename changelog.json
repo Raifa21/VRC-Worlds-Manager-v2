@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.4.1",
+    "fixes": [
+      {
+        "text": "Fixed a crash when adding a world from a folder page",
+        "langs": [
+          {
+            "lang": ["ja-JP"],
+            "text": "フォルダ画面からワールドを追加した際にエラー画面になる問題を修正"
+          }
+        ]
+      }
+    ]
+  },
+  {
     "version": "1.4.0",
     "features": [
       {
